@@ -1,3 +1,5 @@
+import { getPreferences } from './preferences.js';
+import { loadPanel, showToast } from './ui.js';
 // phrases.js — модуль фраз для v3.0
 import {
     createPhrases, getTodayPhrases,
@@ -11,41 +13,45 @@ function esc(str) {
 }
 
 // ===== TTS (Web Speech API) — бесплатная озвучка, спокойный мужской голос =====
-let ttsVoice = null;
-
-function pickCalmMaleVoice() {
-    if (!('speechSynthesis' in window)) return null;
-    const voices = speechSynthesis.getVoices();
-    if (!voices.length) return null;
-    const enVoices = voices.filter(v => v.lang && v.lang.toLowerCase().startsWith('en'));
-    const pool = enVoices.length ? enVoices : voices;
-    // ищем по имени намёки на мужской голос (зависит от ОС/браузера пользователя)
-    const maleHints = ['male', 'david', 'daniel', 'george', 'guy', 'mark', 'alex', 'fred', 'james', 'ryan', 'tom'];
-    const found = pool.find(v => maleHints.some(h => v.name.toLowerCase().includes(h)));
-    return found || pool[0] || null;
+export function speechAvailable() {
+    return Boolean(window.speechSynthesis) && typeof SpeechSynthesisUtterance === 'function';
 }
 
-function initTTS() {
-    if (!('speechSynthesis' in window)) return;
-    ttsVoice = pickCalmMaleVoice();
-    // голоса подгружаются асинхронно — обновляем выбор, когда они готовы
-    speechSynthesis.onvoiceschanged = () => { ttsVoice = pickCalmMaleVoice(); };
+export function englishVoices() {
+    return window.speechSynthesis?.getVoices().filter(voice => /^en(?:[-_]|$)/i.test(voice.lang)) ?? [];
 }
-initTTS();
 
-function speakPhrase(text) {
+function selectVoice(voiceURI) {
+    const voices = englishVoices();
+    const maleHints = ['male', 'david', 'daniel', 'george', 'guy', 'mark', 'fred', 'james', 'ryan', 'tom'];
+    return voices.find(voice => voice.voiceURI === voiceURI)
+        ?? voices.find(voice => maleHints.some(hint => voice.name.toLowerCase().includes(hint)))
+        ?? voices[0];
+}
+
+export function speakPhrase(text) {
     if (!text) return;
-    if (!('speechSynthesis' in window)) {
-        showToast('Озвучка не поддерживается в этом браузере', 'warning');
+    if (!speechAvailable()) {
+        showToast('Pronunciation is unavailable in this browser.', 'warning');
         return;
     }
     speechSynthesis.cancel(); // прерываем предыдущую озвучку, если была
     const utter = new SpeechSynthesisUtterance(text);
     utter.lang = 'en-US';
-    utter.rate = 0.60;   // спокойный, неторопливый темп
+    const { speechRate, voiceURI } = getPreferences();
+    utter.rate = speechRate;
     utter.pitch = 0.40;  // ниже тон → звучит как спокойный мужской голос
     utter.volume = 1;
-    if (ttsVoice) utter.voice = ttsVoice;
+    const voice = selectVoice(voiceURI);
+    if (voice) {
+        utter.voice = voice;
+        utter.lang = voice.lang;
+    }
+    utter.onerror = event => {
+        if (!['canceled', 'interrupted'].includes(event.error)) {
+            showToast('The browser could not play pronunciation.', 'warning');
+        }
+    };
     speechSynthesis.speak(utter);
 }
 
@@ -140,6 +146,7 @@ document.querySelectorAll('.phrase-source-btn').forEach(btn => {
         } else {
             // Снимаем выделение со всех остальных
             document.querySelectorAll('.phrase-source-btn').forEach(b => {
+                b.setAttribute('aria-pressed', 'false');
                 b.classList.remove('btn-green'); 
                 b.classList.add('btn-ghost');
             });
@@ -149,6 +156,9 @@ document.querySelectorAll('.phrase-source-btn').forEach(btn => {
             this.classList.remove('btn-ghost'); 
             this.classList.add('btn-green');
         }
+        document.querySelectorAll('.phrase-source-btn').forEach(button => {
+            button.setAttribute('aria-pressed', String(button.dataset.source === selectedPhraseSource));
+        });
     });
 });
 
@@ -207,6 +217,7 @@ if (savePhraseBtn) {
             selectedPhraseSource = null; // Сбрасываем
             
             document.querySelectorAll('.phrase-source-btn').forEach(b => {
+                b.setAttribute('aria-pressed', 'false');
                 b.classList.remove('btn-green'); 
                 b.classList.add('btn-ghost');
             });
@@ -226,14 +237,15 @@ async function loadTodayPhrases() {
     const container = document.getElementById('todayPhrasesContainer');
     if (!container) return;
 
-    const phrases = await getTodayPhrases();
+    const phrases = await loadPanel(container, 'due phrases', getTodayPhrases);
+    if (!phrases) return;
 
     // Обновляем счётчик в шапке
     const countEl = document.getElementById('todayCount');
-    if (countEl) countEl.textContent = phrases.length;
+    if (countEl && tabTodayPhrases.classList.contains('active')) countEl.textContent = phrases.length;
 
     if (phrases.length === 0) {
-        container.innerHTML = '<div class="bg-[#0f0f1a] rounded-xl p-8 text-center text-gray-400 border border-[#2a2a4a]">🎉 Нет фраз на сегодня</div>';
+        container.innerHTML = '<div class="bg-[#111111] rounded-xl p-8 text-center text-gray-400 border border-[#303030]">🎉 Нет фраз на сегодня</div>';
         return;
     }
 
@@ -264,7 +276,7 @@ async function loadTodayPhrases() {
 
         // ===== HEADER BLOCK =====
         const headerDiv = document.createElement('div');
-        headerDiv.className = 'bg-gradient-to-r from-indigo-600 to-purple-600 px-5 py-4 rounded-2xl mb-2 mt-4';
+        headerDiv.className = ' bg-[#222222] px-5 py-4 rounded-2xl mb-2 mt-4';
         headerDiv.dataset.phraseDate = dateKey;
 
         // Собираем все источники этого дня
@@ -293,9 +305,9 @@ async function loadTodayPhrases() {
                 ${sourcesDisplay ? `<div class="text-white/50 text-[10px] mt-1 flex flex-wrap gap-1">📌 ${sourcesDisplay}</div>` : ''}
             </div>
             <div class="flex gap-2 flex-wrap">
-                <button class="copy-phrases-btn bg-blue-500 hover:bg-blue-600 text-white font-bold py-1.5 px-3 rounded-lg transition text-sm" data-date="${dateKey}">📋 Copy Phrases</button>
-                <button class="study-phrases-btn bg-purple-500 hover:bg-purple-600 text-white font-bold py-1.5 px-3 rounded-lg transition text-sm" data-date="${dateKey}">📖 To Study</button>
-                <button class="close-phrases-btn bg-green-500 hover:bg-green-600 text-white font-bold py-1.5 px-4 rounded-lg transition text-sm" data-date="${dateKey}">✅ Done</button>
+                <button class="copy-phrases-btn bg-[#222222] hover:bg-[#393939] text-white font-bold py-1.5 px-3 rounded-lg transition text-sm" data-date="${dateKey}">📋 Copy Phrases</button>
+                <button class="study-phrases-btn bg-[#222222] hover:bg-[#393939] text-white font-bold py-1.5 px-3 rounded-lg transition text-sm" data-date="${dateKey}">📖 To Study</button>
+                <button class="close-phrases-btn bg-green-500 hover:bg-green-600 text-white font-bold py-1.5 px-4 rounded-lg transition text-sm" data-date="${dateKey}">Delete selected phrases</button>
             </div>
         `;
         headerDiv.appendChild(topRow);
@@ -314,7 +326,7 @@ async function loadTodayPhrases() {
             <div class="flex items-center gap-0.5 bg-white/10 rounded px-1.5 py-0.5">
                 <span class="text-white/80 text-xs">⚡</span>
                 <input type="number" class="phrase-custom-interval-${dateKey.replace(/\./g, '')} w-10 bg-white/20 text-white placeholder-white/50 rounded px-1 py-0.5 text-xs text-center border-0 focus:outline-none" min="1" value="7">
-                <button data-date="${dateKey}" class="phrase-custom-btn bg-purple-500 hover:bg-purple-600 text-white font-bold py-0.5 px-2 rounded text-xs transition">OK</button>
+                <button data-date="${dateKey}" class="phrase-custom-btn bg-[#222222] hover:bg-[#393939] text-white font-bold py-0.5 px-2 rounded text-xs transition">OK</button>
             </div>
         `;
         headerDiv.appendChild(bottomRow);
@@ -322,7 +334,7 @@ async function loadTodayPhrases() {
 
         // ===== LIST OF PHRASES (для этой даты) =====
         const listDiv = document.createElement('div');
-        listDiv.className = 'bg-[#0f0f1a] border border-[#2a2a4a] rounded-2xl p-2 space-y-1 mb-4';
+        listDiv.className = 'bg-[#111111] border border-[#303030] rounded-2xl p-2 space-y-1 mb-4';
         listDiv.dataset.dateList = dateKey;
 
         const truncate = (str, max = 22) => {
@@ -332,20 +344,20 @@ async function loadTodayPhrases() {
 
         datePhrases.forEach((ph, i) => {
             const row = document.createElement('div');
-            row.className = 'grid grid-cols-12 gap-2 items-center px-3 py-2 rounded hover:bg-[#1a1a2e] transition border-b border-[#2a2a4a] last:border-0';
+            row.className = 'grid grid-cols-12 gap-2 items-center px-3 py-2 rounded hover:bg-[#1a1a1a] transition border-b border-[#303030] last:border-0';
             row.dataset.phraseId = ph.id;
             row.dataset.date = dateKey;
             row.innerHTML = `
-                <div class="col-span-1 text-center text-[11px] font-bold text-indigo-400">${i + 1}</div>
+                <div class="col-span-1 text-center text-[11px] font-bold text-[#e5e5e5]">${i + 1}</div>
                 <div class="col-span-1 text-center">
-                    <input type="checkbox" class="phrase-cb w-4 h-4 accent-green rounded" data-id="${ph.id}" data-date="${dateKey}">
+                    <input type="checkbox" aria-label="Select ${esc(ph.english)}" class="phrase-cb w-4 h-4 accent-green rounded" data-id="${ph.id}" data-date="${dateKey}">
                 </div>
-                <div class="col-span-4 text-indigo-300 text-sm truncate phrase-clickable cursor-pointer hover:text-indigo-200 transition" 
+                <div class="col-span-4 text-[#e5e5e5] text-sm truncate phrase-clickable cursor-pointer hover:text-[#e5e5e5] transition" 
                      data-phrase-id="${ph.id}"
                      data-english="${esc(ph.english)}" 
                      data-russian="${esc(ph.russian)}"
                      title="Click to see full phrase">${esc(truncate(ph.english, 22))}</div>
-                <div class="col-span-4 text-green-300 text-sm truncate phrase-clickable cursor-pointer hover:text-green-200 transition"
+                <div class="col-span-4 text-gray-300 text-sm truncate phrase-clickable cursor-pointer hover:text-white transition"
                      data-phrase-id="${ph.id}"
                      data-english="${esc(ph.english)}" 
                      data-russian="${esc(ph.russian)}"
@@ -509,32 +521,11 @@ async function loadTodayPhrases() {
 }
 
 // ===== ГЛИЧ-АНИМАЦИЯ ДЛЯ РЕЖИМА TO STUDY =====
-function injectStudyGlitchStyles() {
-    if (document.getElementById('studyGlitchStyles')) return;
-    const style = document.createElement('style');
-    style.id = 'studyGlitchStyles';
-    style.textContent = `
-        @keyframes studyGlitchIn {
-            0%   { opacity: 0; transform: translate(0,0); text-shadow: none; }
-            10%  { opacity: 1; transform: translate(-3px, 2px); text-shadow: -2px 0 #ff00c1, 2px 0 #00fff9; }
-            20%  { transform: translate(3px, -2px); text-shadow: 2px 0 #ff00c1, -2px 0 #00fff9; }
-            30%  { transform: translate(-2px, 1px); text-shadow: -2px 0 #ff00c1, 2px 0 #00fff9; }
-            40%  { transform: translate(2px, -1px); text-shadow: 1px 0 #ff00c1, -1px 0 #00fff9; }
-            60%  { transform: translate(-1px, 0); text-shadow: none; }
-            100% { opacity: 1; transform: translate(0,0); text-shadow: none; }
-        }
-        .study-glitch { animation: studyGlitchIn 0.35s steps(2, end); }
-    `;
-    document.head.appendChild(style);
-}
-
-// ===== МОДАЛКА: РЕЖИМ TO STUDY (перелистывание фраз по одной) =====
 function showStudyModal(phrasesList, dateKey) {
     if (!phrasesList || phrasesList.length === 0) {
         showToast('No phrases to study', 'warning');
         return;
     }
-    injectStudyGlitchStyles();
 
     const old = document.getElementById('studyModal');
     if (old) old.remove();
@@ -543,24 +534,24 @@ function showStudyModal(phrasesList, dateKey) {
 
     const modal = document.createElement('div');
     modal.id = 'studyModal';
-    modal.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-sm';
+    modal.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 ';
     modal.innerHTML = `
-        <div class="relative bg-[#0f0f1a] rounded-2xl max-w-md w-full p-6 border border-[#2a2a4a] shadow-2xl min-h-[320px] flex flex-col">
-            <button class="close-study-modal absolute top-3 right-3 text-gray-400 hover:text-white text-2xl leading-none" title="Close">&times;</button>
-            <div class="text-center text-indigo-400 text-xs font-bold uppercase tracking-wider mb-6">📖 To Study ${dateKey ? '— ' + esc(dateKey) : ''}</div>
+        <div class="relative bg-[#111111] rounded-2xl max-w-md w-full p-6 border border-[#303030] shadow-2xl min-h-[320px] flex flex-col">
+            <button aria-label="Close phrase study" class="close-study-modal absolute top-3 right-3 text-gray-400 hover:text-white text-2xl leading-none" title="Close">&times;</button>
+            <div class="text-center text-[#e5e5e5] text-xs font-bold uppercase tracking-wider mb-6">📖 To Study ${dateKey ? '— ' + esc(dateKey) : ''}</div>
 
             <div class="flex-1 flex flex-col items-center justify-center text-center gap-4 px-2">
-                <div class="study-number text-indigo-400 font-bold text-sm"></div>
+                <div class="study-number text-[#e5e5e5] font-bold text-sm"></div>
                 <div class="flex items-center justify-center gap-2">
                     <div class="study-en text-white text-xl font-semibold break-words whitespace-pre-wrap"></div>
-                    <button class="study-speak-btn text-indigo-400 hover:text-indigo-300 transition text-2xl leading-none" title="Listen">🔊</button>
+                    <button class="study-speak-btn text-[#e5e5e5] hover:text-[#e5e5e5] transition text-2xl leading-none" title="Listen">🔊</button>
                 </div>
-                <div class="study-ru text-green-400 text-base break-words whitespace-pre-wrap"></div>
+                <div class="study-ru text-gray-300 text-base break-words whitespace-pre-wrap"></div>
             </div>
 
             <div class="flex justify-between mt-4">
-                <button class="study-prev-btn bg-indigo-500 hover:bg-indigo-600 text-white font-bold w-12 h-12 rounded-full transition text-xl flex items-center justify-center" title="Previous phrase">⬅️</button>
-                <button class="study-next-btn bg-indigo-500 hover:bg-indigo-600 text-white font-bold w-12 h-12 rounded-full transition text-xl flex items-center justify-center" title="Next phrase">➡️</button>
+                <button class="study-prev-btn bg-[#222222] hover:bg-[#393939] text-white font-bold w-12 h-12 rounded-full transition text-xl flex items-center justify-center" title="Previous phrase">⬅️</button>
+                <button class="study-next-btn bg-[#222222] hover:bg-[#393939] text-white font-bold w-12 h-12 rounded-full transition text-xl flex items-center justify-center" title="Next phrase">➡️</button>
             </div>
         </div>
     `;
@@ -580,11 +571,6 @@ function showStudyModal(phrasesList, dateKey) {
         enEl.textContent = ph.english;
         ruEl.textContent = ph.russian;
 
-        [numEl, enEl, ruEl].forEach(el => {
-            el.classList.remove('study-glitch');
-            void el.offsetWidth; // форсируем reflow, чтобы анимация перезапустилась
-            el.classList.add('study-glitch');
-        });
     }
 
     render();
@@ -608,14 +594,14 @@ function showStudyModal(phrasesList, dateKey) {
     };
     modal.addEventListener('click', e => { if (e.target === modal) closeStudyModal(); });
     modal.querySelectorAll('.close-study-modal').forEach(b => b.addEventListener('click', closeStudyModal));
-    document.addEventListener('keydown', function studyEscHandler(e) {
+    modal.addEventListener('keydown', function studyEscHandler(e) {
         if (!document.getElementById('studyModal')) {
-            document.removeEventListener('keydown', studyEscHandler);
+            modal.removeEventListener('keydown', studyEscHandler);
             return;
         }
         if (e.key === 'Escape') {
             closeStudyModal();
-            document.removeEventListener('keydown', studyEscHandler);
+            modal.removeEventListener('keydown', studyEscHandler);
         } else if (e.key === 'ArrowRight') {
             nextBtn.click();
         } else if (e.key === 'ArrowLeft') {
@@ -632,35 +618,35 @@ function showPhraseModal(english, russian, phraseId) {
 
     const modal = document.createElement('div');
     modal.id = 'phraseModal';
-    modal.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm';
+    modal.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 ';
     modal.innerHTML = `
-        <div class="bg-[#0f0f1a] rounded-2xl max-w-md w-full p-6 border border-[#2a2a4a] shadow-2xl">
+        <div class="bg-[#111111] rounded-2xl max-w-md w-full p-6 border border-[#303030] shadow-2xl">
             <div class="flex justify-between items-center mb-4">
-                <h3 class="text-lg font-bold text-indigo-400">💬 Phrase</h3>
+                <h3 class="text-lg font-bold text-[#e5e5e5]">💬 Phrase</h3>
                 <div class="flex items-center gap-2">
-                    <button class="edit-phrase-btn text-gray-400 hover:text-green-400 transition text-sm font-bold" title="Correct phrase">✏️ Correction</button>
+                    <button class="edit-phrase-btn text-gray-400 hover:text-white transition text-sm font-bold" title="Correct phrase">✏️ Correction</button>
                     <button class="close-phrase-modal text-gray-400 hover:text-white text-2xl leading-none">&times;</button>
                 </div>
             </div>
 
             <div class="space-y-3">
                 <!-- ENGLISH -->
-                <div class="bg-[#0a0a0a] rounded-xl p-4 border border-[#2a2a4a]">
+                <div class="bg-[#0a0a0a] rounded-xl p-4 border border-[#303030]">
                     <div class="text-xs text-gray-500 uppercase tracking-wider mb-1">🇬🇧 English</div>
                     <p class="text-white text-base break-words whitespace-pre-wrap phrase-view-en">${esc(english)}</p>
-                    <textarea class="phrase-edit-en hidden w-full bg-[#0a0a0a] border border-[#22c55e] rounded-lg p-2 text-base text-white mt-1 focus:outline-none" rows="3">${esc(english)}</textarea>
+                    <textarea aria-label="English phrase" class="phrase-edit-en hidden w-full bg-[#0a0a0a] border border-[#303030] rounded-lg p-2 text-base text-white mt-1 focus:outline-none" rows="3">${esc(english)}</textarea>
                 </div>
 
                 <!-- RUSSIAN -->
-                <div class="bg-[#0a0a0a] rounded-xl p-4 border border-[#2a2a4a]">
+                <div class="bg-[#0a0a0a] rounded-xl p-4 border border-[#303030]">
                     <div class="text-xs text-gray-500 uppercase tracking-wider mb-1">🇷🇺 Русский</div>
-                    <p class="text-green-400 text-base break-words whitespace-pre-wrap phrase-view-ru">${esc(russian)}</p>
-                    <textarea class="phrase-edit-ru hidden w-full bg-[#0a0a0a] border border-[#22c55e] rounded-lg p-2 text-base text-green-400 mt-1 focus:outline-none" rows="3">${esc(russian)}</textarea>
+                    <p class="text-gray-300 text-base break-words whitespace-pre-wrap phrase-view-ru">${esc(russian)}</p>
+                    <textarea aria-label="Russian translation" class="phrase-edit-ru hidden w-full bg-[#0a0a0a] border border-[#303030] rounded-lg p-2 text-base text-green-400 mt-1 focus:outline-none" rows="3">${esc(russian)}</textarea>
                 </div>
             </div>
 
             <!-- SAVE BUTTON (скрыта пока не редактируем) -->
-            <button class="save-phrase-modal hidden w-full mt-4 bg-green-500 hover:bg-green-600 text-black font-bold py-2 rounded-lg transition">💾 Save</button>
+            <button class="save-phrase-modal hidden w-full mt-4 btn-primary font-bold py-2 rounded-lg transition">💾 Save</button>
 
             <!-- CLOSE -->
             <button class="close-phrase-modal w-full mt-2 btn-ghost py-2 rounded-lg">Close</button>
@@ -671,11 +657,11 @@ function showPhraseModal(english, russian, phraseId) {
     // ===== ЗАКРЫТИЕ =====
     modal.addEventListener('click', e => { if (e.target === modal) modal.remove(); });
     modal.querySelectorAll('.close-phrase-modal').forEach(b => b.addEventListener('click', () => modal.remove()));
-    document.addEventListener('keydown', function esc(e) {
+    modal.addEventListener('keydown', function esc(e) {
         if (e.key === 'Escape') {
             const m = document.getElementById('phraseModal');
             if (m) m.remove();
-            document.removeEventListener('keydown', esc);
+            modal.removeEventListener('keydown', esc);
         }
     });
 
@@ -756,45 +742,6 @@ async function copyToClipboard(text) {
 }
 
 // ===== TOAST для слов (единый стиль) =====
-function showToast(message, type = 'success') {
-    const old = document.getElementById('appToast');
-    if (old) old.remove();
-
-    const colors = {
-        success: 'bg-green-500 text-black',
-        error:   'bg-red-500 text-white',
-        info:    'bg-white text-black',
-        warning: 'bg-yellow-500 text-black'
-    };
-    const icons = {
-        success: '✅',
-        error:   '❌',
-        info:    'ℹ️',
-        warning: '⚠️'
-    };
-
-    const toast = document.createElement('div');
-    toast.id = 'appToast';
-    toast.className = `fixed top-4 right-4 z-[9999] ${colors[type] || colors.success} font-bold px-5 py-3 rounded-xl shadow-2xl flex items-center gap-2 whitespace-nowrap`;
-    toast.style.transform = 'translateX(120%)';
-    toast.style.opacity = '0';
-    toast.style.transition = 'transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.35s ease';
-    toast.innerHTML = `<span>${icons[type] || '✅'}</span><span>${message}</span>`;
-    document.body.appendChild(toast);
-
-    requestAnimationFrame(() => {
-        toast.style.transform = 'translateX(0)';
-        toast.style.opacity = '1';
-    });
-
-    setTimeout(() => {
-        toast.style.transition = 'transform 0.4s cubic-bezier(0.6, 0, 1, 1), opacity 0.4s ease';
-        toast.style.transform = 'translateX(-150%)';
-        toast.style.opacity = '0';
-        setTimeout(() => toast.remove(), 450);
-    }, 8000);
-}
-
 function formatFutureDate(days) {
     const d = new Date();
     d.setDate(d.getDate() + days);
@@ -809,10 +756,11 @@ function formatFutureDate(days) {
 async function loadLibraryPhrases() {
     const container = document.getElementById('phrasesList');
     if (!container) return;
-    const phrases = await getAllPhrases();
+    const phrases = await loadPanel(container, 'phrases', getAllPhrases);
+    if (!phrases) return;
 
     if (phrases.length === 0) {
-        container.innerHTML = '<div class="bg-[#0f0f1a] rounded-xl p-8 text-center text-gray-400 border border-[#2a2a4a]">📭 Нет фраз</div>';
+        container.innerHTML = '<div class="bg-[#111111] rounded-xl p-8 text-center text-gray-400 border border-[#303030]">📭 Нет фраз</div>';
         return;
     }
 
@@ -861,26 +809,26 @@ async function loadLibraryPhrases() {
 
         // ===== ОДИН БЛОК НА ДАТУ =====
         const block = document.createElement('div');
-        block.className = 'border border-[#2a2a4a] rounded-xl overflow-hidden bg-[#1a1a2e] mb-3';
+        block.className = 'border border-[#303030] rounded-xl overflow-hidden bg-[#1a1a1a] mb-3';
 
         block.innerHTML = `
-            <div class="flex justify-between items-center p-4 bg-[#0f0f1a] hover:bg-[#1a1a2e] cursor-pointer transition phrase-block-toggle">
+            <div class="flex justify-between items-center p-4 bg-[#111111] hover:bg-[#1a1a1a] cursor-pointer transition phrase-block-toggle">
                 <div class="flex items-center gap-3 flex-wrap">
-                    <span class="font-bold text-lg text-indigo-400">📅 ${dateKey}</span>
-                    <span class="text-xs bg-indigo-600/30 text-indigo-300 px-2 py-0.5 rounded-full border border-indigo-500/30">${datePhrases.length} phrase${datePhrases.length > 1 ? 's' : ''}</span>
+                    <span class="font-bold text-lg text-[#e5e5e5]">📅 ${dateKey}</span>
+                    <span class="text-xs bg-[#222222]/30 text-[#e5e5e5] px-2 py-0.5 rounded-full border border-[#303030]/30">${datePhrases.length} phrase${datePhrases.length > 1 ? 's' : ''}</span>
                 </div>
                 <span class="toggle-icon text-gray-400">▼</span>
             </div>
 
             <!-- ТЕГИ СВЕРХУ (видны когда раскрыто) -->
-            <div class="tags-row hidden px-4 py-2 border-t border-[#2a2a4a] bg-[#0a0a0a]">
+            <div class="tags-row hidden px-4 py-2 border-t border-[#303030] bg-[#0a0a0a]">
                 ${sourcesDisplay ? `<div class="text-xs text-gray-400 flex flex-wrap gap-2"><b>Tegs:</b> ${sourcesDisplay}</div>` : '<div class="text-xs text-gray-500">📌 No sources</div>'}
             </div>
 
-            <div class="dict-content hidden border-t border-[#2a2a4a] p-3">
+            <div class="dict-content hidden border-t border-[#303030] p-3">
                 <div class="overflow-x-auto">
                     <table class="w-full text-sm">
-                        <thead class="bg-[#0f0f1a]">
+                        <thead class="bg-[#111111]">
                             <tr>
                                 <th class="p-2 text-left text-gray-400">#</th>
                                 <th class="p-2 text-left text-gray-400">English</th>
@@ -900,15 +848,15 @@ async function loadLibraryPhrases() {
         datePhrases.forEach((ph, i) => {
             const time = ph.createdAt ? ph.createdAt.slice(9) : '—';
             const row = tbody.insertRow();
-            row.className = 'border-b border-[#2a2a4a] hover:bg-[#0f0f1a] transition';
+            row.className = 'border-b border-[#303030] hover:bg-[#111111] transition';
             row.innerHTML = `
                 <td class="p-2 text-xs text-gray-500">${i + 1}</td>
-                <td class="p-2"><input class="edit-phrase w-full p-1 border border-[#2a2a4a] rounded text-sm bg-[#0f0f1a] text-indigo-300 focus:border-indigo-500 transition" data-field="english" value="${esc(ph.english)}"></td>
-                <td class="p-2"><input class="edit-phrase w-full p-1 border border-[#2a2a4a] rounded text-sm bg-[#0f0f1a] text-green-300 focus:border-indigo-500 transition" data-field="russian" value="${esc(ph.russian)}"></td>
+                <td class="p-2"><input class="edit-phrase w-full p-1 border border-[#303030] rounded text-sm bg-[#111111] text-[#e5e5e5] focus:border-[#737373] transition" data-field="english" value="${esc(ph.english)}"></td>
+                <td class="p-2"><input class="edit-phrase w-full p-1 border border-[#303030] rounded text-sm bg-[#111111] text-gray-300 focus:border-[#737373] transition" data-field="russian" value="${esc(ph.russian)}"></td>
                 <td class="p-2 text-xs text-gray-500">${time}</td>
                 <td class="p-2 whitespace-nowrap">
-                    <button data-id="${ph.id}" class="save-phrase-lib-btn text-green-400 hover:text-green-300 mr-2 transition">💾</button>
-                    <button data-id="${ph.id}" class="delete-phrase-lib-btn text-red-400 hover:text-red-300 transition">🗑</button>
+                    <button data-id="${ph.id}" aria-label="Save phrase edits" class="save-phrase-lib-btn text-white hover:text-gray-300 mr-2 transition">💾</button>
+                    <button data-id="${ph.id}" aria-label="Delete phrase" class="delete-phrase-lib-btn text-red-400 hover:text-red-300 transition">🗑</button>
                 </td>
             `;
         });
@@ -923,8 +871,11 @@ async function loadLibraryPhrases() {
             content.classList.toggle('hidden');
             tagsRow.classList.toggle('hidden');
             icon.textContent = content.classList.contains('hidden') ? '▼' : '▲';
+            header.setAttribute('aria-expanded', String(!content.classList.contains('hidden')));
         };
 
+        header.setAttribute('data-expand-control', '');
+        header.setAttribute('aria-expanded', String(!content.classList.contains('hidden')));
         header.addEventListener('click', toggle);
 
         // Save
@@ -958,26 +909,3 @@ async function loadLibraryPhrases() {
     }
 }
 
-// ===== ТРЕКЕР ФРАЗ В ANALYTICS =====
-async function updatePhraseAnalytics() {
-    const all = await getAllPhrases();
-    const total = document.getElementById('totalPhrases');
-    const active = document.getElementById('activePhrases');
-    const learned = document.getElementById('learnedPhrases');
-    if (!total) return;
-
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
-
-    total.textContent = all.length;
-    if (active) active.textContent = all.filter(p => p.status === 'active').length;
-    if (learned) learned.textContent = all.filter(p => p.status === 'finished').length;
-}
-
-// Обновляем трекер при переходе в Analytics
-document.querySelectorAll('[data-nav="analytics"]').forEach(btn => {
-    btn.addEventListener('click', () => setTimeout(updatePhraseAnalytics, 300));
-});
-
-// v3.8.2: «первичная загрузка» убрана — она читала все фразы при каждом открытии страницы.
-// Счётчики обновляются при входе в Analytics (обработчик выше), данные берутся из кэша.

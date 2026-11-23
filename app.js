@@ -1,8 +1,12 @@
+import './settings.js';
+import { getPreferences } from './preferences.js';
+import { buildAnalytics, renderDashboard, buildReport } from './analytics-extra.js';
+import { loadPanel, showToast } from './ui.js';
+import { speakPhrase } from './phrases.js';
 // app.js - ПОЛНОСТЬЮ ОБНОВЛЁННЫЙ ФАЙЛ С РЕЖИМОМ ОБУЧЕНИЯ + FORECAST
 import { 
     createDictionary, getTodayCards, deleteCardForever, postponeCard, 
     getAllDictionaries, updateCard, deleteCard, formatDate,
-    getAnalyticsData,
     markCardLearned, getAllCards, getAllPhrases, deleteDocsBatch,
     parseCardText,
     updateCardsBatch
@@ -12,7 +16,8 @@ const screens = {
     create: document.getElementById('createScreen'),
     today: document.getElementById('todayScreen'),
     dictionaries: document.getElementById('librariesScreen'),
-    analytics: document.getElementById('analyticsScreen')
+    analytics: document.getElementById('analyticsScreen'),
+    settings: document.getElementById('settingsScreen')
 };
 const navBtns = document.querySelectorAll('[data-nav]');
 
@@ -23,11 +28,29 @@ function showScreen(screenName) {
     });
     screens[screenName].classList.remove('hidden');
     navBtns.forEach(btn => {
-        const isActive = btn.dataset.nav === screenName;
-        btn.className = `nav-btn flex-1 py-3 rounded-xl font-semibold transition ${isActive ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-500/20' : 'bg-[#2a2a4a] text-gray-300 hover:bg-[#3a3a5a]'}`;
+        if (btn.dataset.nav === screenName) btn.setAttribute('aria-current', 'page');
+        else btn.removeAttribute('aria-current');
     });
-    if (screenName === 'today') loadToday();
-    if (screenName === 'dictionaries') loadDictionaries();
+    const headings = {
+        create: ['Create', 'Add vocabulary or phrases to your review queue.'],
+        today: ['Today', 'Review the vocabulary and phrases due for practice.'],
+        dictionaries: ['Library', 'Browse, edit and organize your learning material.'],
+        analytics: ['Analytics', 'Track additions, vocabulary completion and upcoming reviews.'],
+        settings: ['Settings', 'Personalize pronunciation, vocabulary practice and text size.']
+    };
+    const [title, description] = headings[screenName];
+    document.getElementById('pageTitle').textContent = title;
+    document.getElementById('pageDescription').textContent = description;
+    if (screenName === 'today') {
+        if (document.getElementById('tabTodayPhrases').classList.contains('active')) {
+            document.getElementById('tabTodayPhrases').click();
+        } else loadToday();
+    }
+    if (screenName === 'dictionaries') {
+        if (document.getElementById('tabLibPhrases').classList.contains('active')) {
+            document.getElementById('tabLibPhrases').click();
+        } else loadDictionaries();
+    }
     if (screenName === 'analytics') loadAnalytics();
 }
 
@@ -92,38 +115,40 @@ async function markCardAsLearned(cardId) {
 }
 
 // ===== МОДАЛЬНОЕ ОКНО =====
-function showTextModal(title, text, icon = '📖') {
+function showTextModal(title, text, icon = '📖', pronunciation = '') {
     const oldModal = document.getElementById('textModal');
     if (oldModal) oldModal.remove();
     
     const modal = document.createElement('div');
     modal.id = 'textModal';
-    modal.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm';
+    modal.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 ';
     modal.innerHTML = `
-        <div class="bg-[#1a1a2e] rounded-2xl max-w-md w-full p-6 shadow-2xl border border-[#2a2a4a]">
+        <div class="bg-[#1a1a1a] rounded-2xl max-w-md w-full p-6 shadow-2xl border border-[#303030]">
             <div class="flex justify-between items-center mb-4">
-                <h3 class="text-lg font-bold text-indigo-400">${icon} ${escapeHtml(title)}</h3>
-                <button class="close-modal text-gray-400 hover:text-gray-200 text-2xl leading-none transition">&times;</button>
+                <h3 class="text-lg font-bold text-[#e5e5e5]">${icon} ${escapeHtml(title)}</h3>
+                <button aria-label="Close dialog" class="close-modal text-gray-400 hover:text-gray-200 text-2xl leading-none transition">&times;</button>
             </div>
-            <div class="bg-[#0f0f1a] rounded-xl p-5 border border-[#2a2a4a] max-h-96 overflow-y-auto">
+            <div class="bg-[#111111] rounded-xl p-5 border border-[#303030] max-h-96 overflow-y-auto">
                 <p class="text-base text-gray-200 font-medium text-center break-words whitespace-pre-wrap">${escapeHtml(text)}</p>
+                ${pronunciation && pronunciation !== '—' ? `
+                    <div class="mt-3 text-center">
+                        <button type="button" class="pronounce-word dialog-action btn-ghost" aria-label="Pronounce ${esc(pronunciation)}">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 9v6h4l5 4V5L7 9H3Zm13-1a6 6 0 0 1 0 8m2.5-10a9 9 0 0 1 0 12"/></svg>
+                            Pronounce
+                        </button>
+                    </div>` : ''}
             </div>
-            <button class="close-modal w-full mt-4 bg-[#2a2a4a] hover:bg-[#3a3a5a] text-gray-300 font-bold py-2 rounded-lg transition border border-[#3a3a5a]">Close</button>
+            <button class="close-modal w-full mt-4 bg-[#303030] hover:bg-[#393939] text-gray-300 font-bold py-2 rounded-lg transition border border-[#393939]">Close</button>
         </div>
     `;
     document.body.appendChild(modal);
     
-    modal.addEventListener('click', function(e) {
-        if (e.target === this) this.remove();
+    modal.querySelector('.pronounce-word')?.addEventListener('click', () => speakPhrase(pronunciation));
+    modal.addEventListener('click', event => {
+        if (event.target === modal || event.target.closest('.close-modal')) modal.remove();
     });
-    modal.querySelectorAll('.close-modal').forEach(btn => {
-        btn.addEventListener('click', () => modal.remove());
-    });
-    document.addEventListener('keydown', function(e) {
-        if (e.key === 'Escape') {
-            const m = document.getElementById('textModal');
-            if (m) m.remove();
-        }
+    modal.addEventListener('keydown', event => {
+        if (event.key === 'Escape') modal.remove();
     });
 }
 
@@ -134,26 +159,26 @@ function showLinksModal(links) {
     
     const modal = document.createElement('div');
     modal.id = 'linksPreviewModal';
-    modal.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm';
+    modal.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 ';
     
     let linksHtml = links.map((link, index) => `
-        <div class="flex items-center gap-3 p-3 bg-[#0f0f1a] rounded-lg border border-[#2a2a4a] hover:border-indigo-500 transition">
-            <span class="text-indigo-400 font-bold text-sm">#${index + 1}</span>
-            <a href="${escapeHtml(link)}" target="_blank" class="text-indigo-400 hover:text-indigo-300 text-sm truncate flex-1">${escapeHtml(link)}</a>
+        <div class="flex items-center gap-3 p-3 bg-[#111111] rounded-lg border border-[#303030] hover:border-[#737373] transition">
+            <span class="text-[#e5e5e5] font-bold text-sm">#${index + 1}</span>
+            <a href="${escapeHtml(link)}" target="_blank" class="text-[#e5e5e5] hover:text-[#e5e5e5] text-sm truncate flex-1">${escapeHtml(link)}</a>
             <button class="copy-link-btn text-gray-400 hover:text-white transition" data-link="${escapeHtml(link)}">📋</button>
         </div>
     `).join('');
     
     modal.innerHTML = `
-        <div class="bg-[#1a1a2e] rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-[#2a2a4a]">
+        <div class="bg-[#1a1a1a] rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-[#303030]">
             <div class="flex justify-between items-center mb-4">
-                <h3 class="text-lg font-bold text-indigo-400">🔗 Source Links (${links.length})</h3>
-                <button class="close-modal text-gray-400 hover:text-gray-200 text-2xl leading-none transition">&times;</button>
+                <h3 class="text-lg font-bold text-[#e5e5e5]">🔗 Source Links (${links.length})</h3>
+                <button aria-label="Close dialog" class="close-modal text-gray-400 hover:text-gray-200 text-2xl leading-none transition">&times;</button>
             </div>
             <div class="space-y-2 max-h-80 overflow-y-auto">
                 ${linksHtml}
             </div>
-            <button class="close-modal w-full mt-4 bg-[#2a2a4a] hover:bg-[#3a3a5a] text-gray-300 font-bold py-2 rounded-lg transition border border-[#3a3a5a]">Close</button>
+            <button class="close-modal w-full mt-4 bg-[#303030] hover:bg-[#393939] text-gray-300 font-bold py-2 rounded-lg transition border border-[#393939]">Close</button>
         </div>
     `;
     document.body.appendChild(modal);
@@ -164,11 +189,8 @@ function showLinksModal(links) {
     modal.querySelectorAll('.close-modal').forEach(btn => {
         btn.addEventListener('click', () => modal.remove());
     });
-    document.addEventListener('keydown', function(e) {
-        if (e.key === 'Escape') {
-            const m = document.getElementById('linksPreviewModal');
-            if (m) m.remove();
-        }
+    modal.addEventListener('keydown', event => {
+        if (event.key === 'Escape') modal.remove();
     });
     
     modal.querySelectorAll('.copy-link-btn').forEach(btn => {
@@ -218,13 +240,14 @@ document.querySelectorAll('.source-btn').forEach(btn => {
         const source = this.dataset.source;
         if (selectedSources.has(source)) {
             selectedSources.delete(source);
-            this.classList.remove('bg-indigo-500', 'text-white');
-            this.classList.add('bg-[#2a2a4a]', 'text-gray-300');
+            this.classList.remove('bg-[#222222]', 'text-white');
+            this.classList.add('bg-[#303030]', 'text-gray-300');
         } else {
             selectedSources.add(source);
-            this.classList.remove('bg-[#2a2a4a]', 'text-gray-300');
-            this.classList.add('bg-indigo-500', 'text-white');
+            this.classList.remove('bg-[#303030]', 'text-gray-300');
+            this.classList.add('bg-[#222222]', 'text-white');
         }
+        this.setAttribute('aria-pressed', String(selectedSources.has(source)));
         renderSelectedSources();
     });
 });
@@ -245,7 +268,7 @@ function renderSelectedSources() {
         'other': '📌 Other'
     };
     container.innerHTML = Array.from(selectedSources).map(s => 
-        `<span class="bg-indigo-600/30 text-indigo-300 px-2 py-0.5 rounded-full text-xs border border-indigo-500/30">${labels[s]}</span>`
+        `<span class="bg-[#222222]/30 text-[#e5e5e5] px-2 py-0.5 rounded-full text-xs border border-[#303030]/30">${labels[s]}</span>`
     ).join('');
 }
 
@@ -291,8 +314,8 @@ function addLinkField(value) {
     const div = document.createElement('div');
     div.className = 'flex gap-2';
     div.innerHTML = `
-        <input type="url" class="link-input w-full border border-[#2a2a4a] rounded-lg p-2 text-sm bg-[#0f0f1a] text-gray-200 placeholder-gray-500 focus:border-indigo-500 transition" placeholder="https://..." value="${escapeHtml(value)}">
-        <button class="remove-link-btn text-red-400 hover:text-red-300 text-xl leading-none transition">&times;</button>
+        <input type="url" aria-label="Source URL" class="link-input w-full border border-[#303030] rounded-lg p-2 text-sm bg-[#111111] text-gray-200 placeholder-gray-500 focus:border-[#737373] transition" placeholder="https://..." value="${esc(value)}">
+        <button aria-label="Remove source link" class="remove-link-btn text-red-400 hover:text-red-300 text-xl leading-none transition">&times;</button>
     `;
     container.appendChild(div);
     
@@ -340,12 +363,14 @@ function startLearnMode(dictName, cards, allCardsPool) {
     
     const modal = document.createElement('div');
     modal.id = 'learnModal';
-    modal.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md';
+    modal.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 ';
     
+    const { cardsPerSession, direction } = getPreferences();
+    const sessionCards = shuffleArray([...cards]).slice(0, cardsPerSession);
     const state = {
-        cards: cards.map(c => ({ ...c, correct: false })),
+        cards: sessionCards.map(c => ({ ...c, correct: false })),
         currentIndex: 0,
-        totalCards: cards.length,
+        totalCards: sessionCards.length,
         completed: 0,
         wrongAnswers: 0,
         currentMode: 'choice',
@@ -354,34 +379,32 @@ function startLearnMode(dictName, cards, allCardsPool) {
         answered: false,
         isEnglishToRussian: true 
     };
-    
-    shuffleArray(state.cards);
-    
+
     modal.innerHTML = `
-        <div class="bg-[#1a1a2e] rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-[#2a2a4a] relative max-h-[90vh] overflow-y-auto">
-            <button id="closeLearnModal" class="absolute top-4 right-4 text-gray-400 hover:text-white text-2xl transition w-10 h-10 flex items-center justify-center rounded-full hover:bg-[#2a2a4a]">✕</button>
+        <div class="bg-[#1a1a1a] rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-[#303030] relative max-h-[90vh] overflow-y-auto">
+            <button id="closeLearnModal" aria-label="Close training" class="absolute top-4 right-4 text-gray-400 hover:text-white text-2xl transition w-10 h-10 flex items-center justify-center rounded-full hover:bg-[#303030]">✕</button>
             
             <div class="mb-4">
-                <h3 class="text-xl font-bold text-indigo-400">🎮 Learning: ${escapeHtml(dictName)}</h3>
+                <h3 class="text-xl font-bold text-[#e5e5e5]">🎮 Learning: ${escapeHtml(dictName)}</h3>
                 <div class="flex justify-between items-center text-sm text-gray-400 mt-1">
                     <span>📝 <span id="progressText">0/${state.totalCards}</span></span>
                     <span>✅ Correct: <span id="correctCount">0</span></span>
                     <span>❌ Mistakes: <span id="wrongCount">0</span></span>
                 </div>
-                <div class="w-full bg-[#2a2a4a] rounded-full h-2 mt-2 overflow-hidden">
-                    <div id="progressBarLearn" class="bg-gradient-to-r from-indigo-500 to-purple-500 h-2 rounded-full transition-all duration-300" style="width: 0%"></div>
+                <div class="w-full bg-[#303030] rounded-full h-2 mt-2 overflow-hidden">
+                    <div id="progressBarLearn" class=" bg-[#222222] h-2 rounded-full transition-all duration-300" style="width: 0%"></div>
                 </div>
             </div>
             
-            <div id="cardContainer" class="bg-[#0f0f1a] rounded-xl p-6 border border-[#2a2a4a] min-h-[200px] flex flex-col items-center justify-center">
+            <div id="cardContainer" class="bg-[#111111] rounded-xl p-6 border border-[#303030] min-h-[200px] flex flex-col items-center justify-center">
             </div>
             
             <div class="flex justify-between items-center mt-4 gap-3">
-                <button id="backBtn" class="bg-[#2a2a4a] hover:bg-[#3a3a5a] text-gray-300 font-bold py-2 px-4 rounded-xl transition border border-[#3a3a5a] disabled:opacity-50 disabled:cursor-not-allowed" disabled>
+                <button id="backBtn" class="bg-[#303030] hover:bg-[#393939] text-gray-300 font-bold py-2 px-4 rounded-xl transition border border-[#393939] disabled:opacity-50 disabled:cursor-not-allowed" disabled>
                     ⬅️ Back
                 </button>
                 <span id="modeIndicator" class="text-xs text-gray-500">🎯 Multiple Choice</span>
-                <button id="nextBtn" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 px-4 rounded-xl transition shadow-lg shadow-indigo-500/20 disabled:opacity-50 disabled:cursor-not-allowed" disabled>
+                <button id="nextBtn" class="bg-[#222222] hover:bg-[#393939] text-white font-bold py-2 px-4 rounded-xl transition shadow-lg shadow-[#090909]/20 disabled:opacity-50 disabled:cursor-not-allowed" disabled>
                     Next ➡️
                 </button>
             </div>
@@ -407,11 +430,11 @@ function startLearnMode(dictName, cards, allCardsPool) {
         if (e.key === 'Escape') {
             if (confirm('Are you sure you want to quit learning? Progress will be lost.')) {
                 modal.remove();
-                document.removeEventListener('keydown', escHandler);
+                modal.removeEventListener('keydown', escHandler);
             }
         }
     };
-    document.addEventListener('keydown', escHandler);
+    modal.addEventListener('keydown', escHandler);
     
     const backBtn = document.getElementById('backBtn');
     const nextBtn = document.getElementById('nextBtn');
@@ -571,7 +594,7 @@ function startLearnMode(dictName, cards, allCardsPool) {
         const container = document.getElementById('cardContainer');
         const currentCard = state.cards[state.currentIndex];
         
-        state.isEnglishToRussian = Math.random() > 0.5;
+        state.isEnglishToRussian = direction === 'mixed' ? Math.random() > 0.5 : direction === 'en-ru';
         state.currentMode = Math.random() > 0.5 ? 'choice' : 'typing';
         
         const modeText = state.currentMode === 'choice' ? '🎯 Multiple Choice' : '⌨️ Type the answer';
@@ -610,15 +633,15 @@ function startLearnMode(dictName, cards, allCardsPool) {
         container.innerHTML = `
             <div class="w-full text-center">
                 <p class="text-sm text-gray-400 mb-1">${questionText}</p>
-                <p class="text-2xl font-bold text-indigo-300 mb-4">${escapeHtml(correctDisplay || '—')}</p>
+                <p class="text-2xl font-bold text-[#e5e5e5] mb-4">${escapeHtml(correctDisplay || '—')}</p>
                 <div class="grid grid-cols-2 gap-3 w-full max-w-md mx-auto">
                     ${options.map(opt => `
-                        <button class="choice-btn bg-[#2a2a4a] hover:bg-indigo-600 text-gray-200 font-medium py-3 px-4 rounded-xl transition border border-[#3a3a5a] hover:border-indigo-400" data-answer="${escapeHtml(opt)}">
+                        <button class="choice-btn bg-[#303030] hover:bg-[#393939] text-gray-200 font-medium py-3 px-4 rounded-xl transition border border-[#393939] hover:border-[#737373]" data-answer="${esc(opt)}">
                             ${escapeHtml(opt || '—')}
                         </button>
                     `).join('')}
                 </div>
-                <div id="answerResult" class="mt-3 text-sm font-bold"></div>
+                <div id="answerResult" role="status" class="mt-3 text-sm font-bold"></div>
                 <p class="text-xs text-gray-500 mt-3">${card.phrase ? '📖 ' + escapeHtml(card.phrase) : ''}</p>
             </div>
         `;
@@ -636,10 +659,10 @@ function startLearnMode(dictName, cards, allCardsPool) {
                 container.querySelectorAll('.choice-btn').forEach(b => {
                     b.disabled = true;
                     if (isAnswerCorrect(b.dataset.answer, correctAnswer)) {
-                        b.classList.remove('bg-[#2a2a4a]', 'hover:bg-indigo-600');
+                        b.classList.remove('bg-[#303030]', 'hover:bg-[#393939]');
                         b.classList.add('bg-green-500', 'hover:bg-green-600');
                     } else if (b === this && !isCorrect) {
-                        b.classList.remove('bg-[#2a2a4a]', 'hover:bg-indigo-600');
+                        b.classList.remove('bg-[#303030]', 'hover:bg-[#393939]');
                         b.classList.add('bg-red-500', 'hover:bg-red-600');
                     }
                 });
@@ -682,10 +705,10 @@ function startLearnMode(dictName, cards, allCardsPool) {
         container.innerHTML = `
             <div class="w-full text-center">
                 <p class="text-sm text-gray-400 mb-1">${questionText}</p>
-                <p class="text-2xl font-bold text-indigo-300 mb-4">${escapeHtml(correctDisplay || '—')}</p>
+                <p class="text-2xl font-bold text-[#e5e5e5] mb-4">${escapeHtml(correctDisplay || '—')}</p>
                 <div class="max-w-sm mx-auto">
-                    <input type="text" id="typingInput" class="w-full bg-[#0f0f1a] border border-[#2a2a4a] rounded-xl p-3 text-center text-lg text-gray-200 focus:border-indigo-500 transition placeholder-gray-500" placeholder="${placeholder}" autofocus>
-                    <button id="typingSubmit" class="mt-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 px-6 rounded-xl transition shadow-lg shadow-indigo-500/20">Check</button>
+                    <input type="text" id="typingInput" aria-label="Your answer" class="w-full bg-[#111111] border border-[#303030] rounded-xl p-3 text-center text-lg text-gray-200 focus:border-[#737373] transition placeholder-gray-500" placeholder="${placeholder}" autofocus>
+                    <button id="typingSubmit" class="mt-3 bg-[#222222] hover:bg-[#393939] text-white font-bold py-2 px-6 rounded-xl transition shadow-lg shadow-[#090909]/20">Check</button>
                 </div>
                 <p class="text-xs text-gray-500 mt-3">${card.phrase ? '📖 ' + escapeHtml(card.phrase) : ''}</p>
                 <div id="typingResult" class="mt-3 text-sm font-bold"></div>
@@ -750,8 +773,9 @@ async function loadToday() {
     console.log('🔄 loadToday called');
     const container = document.getElementById('todayCardsContainer');
     const countSpan = document.getElementById('todayCount');
-    const cards = await getTodayCards();
-    countSpan.textContent = cards.length;
+    const cards = await loadPanel(container, 'due words', getTodayCards);
+    if (!cards) return;
+    if (document.getElementById('tabTodayWords').classList.contains('active')) countSpan.textContent = cards.length;
 
     window.updateTodayCount = function(mode) {
         if (mode === 'words') {
@@ -761,7 +785,7 @@ async function loadToday() {
     };
     
     if (cards.length === 0) {
-        container.innerHTML = '<div class="bg-[#0f0f1a] rounded-xl p-8 text-center text-gray-400 border border-[#2a2a4a]">🎉 No words for today! Rest or create a new dictionary.</div>';
+        container.innerHTML = '<div class="bg-[#111111] rounded-xl p-8 text-center text-gray-400 border border-[#303030]">🎉 No words for today! Rest or create a new dictionary.</div>';
         return;
     }
     
@@ -777,11 +801,11 @@ async function loadToday() {
     
     for (const [dictName, dictCards] of Object.entries(grouped)) {
         const dictBlock = document.createElement('div');
-        dictBlock.className = 'bg-[#1a1a2e] rounded-2xl shadow-xl border border-[#2a2a4a] overflow-hidden mb-6';
+        dictBlock.className = 'bg-[#1a1a1a] rounded-2xl shadow-xl border border-[#303030] overflow-hidden mb-6';
         dictBlock.dataset.dictName = dictName;
         
         const headerDiv = document.createElement('div');
-        headerDiv.className = 'bg-gradient-to-r from-indigo-600 to-purple-600 px-5 py-4';
+        headerDiv.className = ' bg-[#222222] px-5 py-4';
         
         const firstCard = dictCards[0];
         const sourcesDisplay = firstCard.sources?.length ? firstCard.sources.map(s => {
@@ -814,10 +838,10 @@ async function loadToday() {
                 ${sourcesDisplay || linksDisplay ? `<div class="text-white/50 text-[10px] mt-1 flex flex-wrap gap-1">${sourcesDisplay ? '📌 ' + sourcesDisplay : ''}${linksDisplay ? ' ' + linksDisplay : ''}</div>` : ''}
             </div>
             <div class="flex gap-2 flex-wrap">
-                ${hasLinks ? `<button data-links='${JSON.stringify(firstCard.links)}' class="show-links-btn bg-cyan-500 hover:bg-cyan-600 text-white font-bold py-1.5 px-3 rounded-lg transition text-sm shadow-lg shadow-cyan-500/20">🔗 Links</button>` : ''}
-                <button data-dict="${escapeHtml(dictName)}" class="learn-btn bg-purple-500 hover:bg-purple-600 text-white font-bold py-1.5 px-3 rounded-lg transition text-sm shadow-lg shadow-purple-500/20">🎮 Learn</button>
-                <button data-dict="${escapeHtml(dictName)}" class="copy-words-btn bg-blue-500 hover:bg-blue-600 text-white font-bold py-1.5 px-3 rounded-lg transition text-sm shadow-lg shadow-blue-500/20">📋 Copy Words</button>
-                <button data-dict="${escapeHtml(dictName)}" class="close-dict-btn bg-green-500 hover:bg-green-600 text-white font-bold py-1.5 px-4 rounded-lg transition text-sm shadow-lg shadow-green-500/20">✅ Done</button>
+                ${hasLinks ? `<button data-links="${esc(JSON.stringify(firstCard.links))}" class="show-links-btn bg-[#222222] hover:bg-[#393939] text-white font-bold py-1.5 px-3 rounded-lg transition text-sm shadow-lg shadow-[#090909]/20">🔗 Links</button>` : ''}
+                <button data-dict="${esc(dictName)}" class="learn-btn bg-[#222222] hover:bg-[#393939] text-white font-bold py-1.5 px-3 rounded-lg transition text-sm shadow-lg shadow-[#090909]/20">🎮 Learn</button>
+                <button data-dict="${esc(dictName)}" class="copy-words-btn bg-[#222222] hover:bg-[#393939] text-white font-bold py-1.5 px-3 rounded-lg transition text-sm shadow-lg shadow-[#090909]/20">📋 Copy Words</button>
+                <button data-dict="${esc(dictName)}" class="close-dict-btn btn-ghost font-semibold py-1.5 px-4 rounded-lg transition text-sm">Mark learned</button>
             </div>
         `;
         headerDiv.appendChild(topRow);
@@ -825,17 +849,17 @@ async function loadToday() {
         const bottomRow = document.createElement('div');
         bottomRow.className = 'flex items-center gap-1 flex-wrap bg-white/10 rounded-lg p-2';
         bottomRow.innerHTML = `
-            <span class="text-white text-xs font-medium mr-1">📌</span>
-            <button data-dict="${escapeHtml(dictName)}" data-interval="1" class="dict-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">1d</button>
-            <button data-dict="${escapeHtml(dictName)}" data-interval="3" class="dict-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">3d</button>
-            <button data-dict="${escapeHtml(dictName)}" data-interval="7" class="dict-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">7d</button>
-            <button data-dict="${escapeHtml(dictName)}" data-interval="14" class="dict-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">14d</button>
-            <button data-dict="${escapeHtml(dictName)}" data-interval="30" class="dict-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">30d</button>
-            <button data-dict="${escapeHtml(dictName)}" data-interval="60" class="dict-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">60d</button>
+            <span class="text-white text-xs font-medium mr-1">Postpone group</span>
+            <button data-dict="${esc(dictName)}" data-interval="1" class="dict-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">1d</button>
+            <button data-dict="${esc(dictName)}" data-interval="3" class="dict-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">3d</button>
+            <button data-dict="${esc(dictName)}" data-interval="7" class="dict-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">7d</button>
+            <button data-dict="${esc(dictName)}" data-interval="14" class="dict-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">14d</button>
+            <button data-dict="${esc(dictName)}" data-interval="30" class="dict-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">30d</button>
+            <button data-dict="${esc(dictName)}" data-interval="60" class="dict-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">60d</button>
             <div class="flex items-center gap-0.5 bg-white/10 rounded px-1.5 py-0.5">
                 <span class="text-white/80 text-xs">⚡</span>
                 <input type="number" id="custom-interval-dict-${dictName.replace(/\s/g, '')}" placeholder="days" class="w-10 bg-white/20 text-white placeholder-white/50 rounded px-1 py-0.5 text-xs text-center border-0 focus:outline-none" min="1" value="7">
-                <button data-dict="${escapeHtml(dictName)}" class="dict-custom-btn bg-purple-500 hover:bg-purple-600 text-white font-bold py-0.5 px-2 rounded text-xs transition">OK</button>
+                <button data-dict="${esc(dictName)}" class="dict-custom-btn bg-[#222222] hover:bg-[#393939] text-white font-bold py-0.5 px-2 rounded text-xs transition">OK</button>
             </div>
         `;
         headerDiv.appendChild(bottomRow);
@@ -843,12 +867,12 @@ async function loadToday() {
         
         if (todayViewMode === 'vertical') {
             const vHeader = document.createElement('div');
-            vHeader.className = 'px-3 py-1.5 bg-[#0f0f1a] border-b border-[#2a2a4a] text-[10px] font-bold text-gray-400 uppercase tracking-wider';
+            vHeader.className = 'px-3 py-1.5 bg-[#111111] border-b border-[#303030] text-[10px] font-bold text-gray-400 uppercase tracking-wider';
             vHeader.textContent = '🗂️ Card view';
             dictBlock.appendChild(vHeader);
         } else {
             const tableHeaders = document.createElement('div');
-            tableHeaders.className = 'grid grid-cols-12 gap-1 px-3 py-1.5 bg-[#0f0f1a] border-b border-[#2a2a4a] text-[10px] font-bold text-gray-400 uppercase tracking-wider';
+            tableHeaders.className = 'grid grid-cols-12 gap-1 px-3 py-1.5 bg-[#111111] border-b border-[#303030] text-[10px] font-bold text-gray-400 uppercase tracking-wider';
             tableHeaders.innerHTML = `
                 <div class="col-span-1 text-center">#</div>
                 <div class="col-span-1 text-center">✅</div>
@@ -888,38 +912,38 @@ async function loadToday() {
             const shortDate      = card.createdAt ? card.createdAt.slice(0, 8) : formatDate(new Date()).slice(0, 8);
             
             if (todayViewMode === 'vertical') {
-                cardDiv.className = 'vertical-card-item rounded-lg border border-[#2a2a4a] bg-[#0f0f1a] p-3 hover:bg-[#15152a] transition';
+                cardDiv.className = 'vertical-card-item rounded-lg border border-[#303030] bg-[#111111] p-3 hover:bg-[#222222] transition';
                 cardDiv.innerHTML = `
                     <div class="flex items-center justify-between mb-2">
                         <div class="flex items-center gap-2">
-                            <span class="text-[11px] font-bold text-indigo-400">#${globalIndex}</span>
+                            <span class="text-[11px] font-bold text-[#e5e5e5]">#${globalIndex}</span>
                             <label class="cursor-pointer">
-                                <input type="checkbox" id="${checkId}" class="word-checkbox w-4 h-4 text-green-500 rounded border-[#3a3a5a] bg-[#0f0f1a] focus:ring-green-500" data-id="${card.id}">
+                                <input type="checkbox" id="${checkId}" aria-label="Select ${esc(fullWord)}" class="word-checkbox w-4 h-4 text-white rounded border-[#393939] bg-[#111111] focus:ring-[#737373]" data-id="${card.id}">
                             </label>
                         </div>
                         <span class="text-[10px] text-gray-500" title="${escapeHtml(card.createdAt || '')}">${shortDate}</span>
                     </div>
-                    <div class="text-white text-sm font-semibold break-words cursor-pointer hover:text-indigo-300 transition word-clickable" data-full="${escapeHtml(fullPhraseEn)}" title="Click to see full phrase">${escapeHtml(fullPhraseEn)}</div>
-                    <div class="text-green-300 text-sm break-words cursor-pointer hover:text-green-200 transition translate-clickable mt-0.5" data-full="${escapeHtml(fullPhraseRu)}" title="Click to see full phrase translation">${escapeHtml(fullPhraseRu)}</div>
-                    <div class="mt-2 pt-2 border-t border-[#2a2a4a]/60 flex flex-wrap items-baseline gap-2">
-                        <span class="text-indigo-300 text-sm font-semibold break-words cursor-pointer hover:text-indigo-200 transition phrase-clickable" data-full="${escapeHtml(fullWord)}" title="Click to see full word">${escapeHtml(fullWord)}</span>
+                    <div class="text-white text-sm font-semibold break-words cursor-pointer hover:text-[#e5e5e5] transition word-clickable" data-full="${esc(fullPhraseEn)}" title="Click to see full phrase">${escapeHtml(fullPhraseEn)}</div>
+                    <div class="text-gray-300 text-sm break-words cursor-pointer hover:text-white transition translate-clickable mt-0.5" data-full="${esc(fullPhraseRu)}" title="Click to see full phrase translation">${escapeHtml(fullPhraseRu)}</div>
+                    <div class="mt-2 pt-2 border-t border-[#303030]/60 flex flex-wrap items-baseline gap-2">
+                        <span class="text-[#e5e5e5] text-sm font-semibold break-words cursor-pointer hover:text-[#e5e5e5] transition phrase-clickable" data-full="${esc(fullWord)}" title="Click to see full word">${escapeHtml(fullWord)}</span>
                         <span class="text-gray-500 text-xs">→</span>
-                        <span class="text-green-300 text-xs break-words cursor-pointer hover:text-green-200 transition phrase-clickable" data-full="${escapeHtml(fullTranslate)}" title="Click to see full word translation">${escapeHtml(fullTranslate)}</span>
+                        <span class="text-gray-300 text-xs break-words cursor-pointer hover:text-white transition phrase-clickable" data-full="${esc(fullTranslate)}" title="Click to see full word translation">${escapeHtml(fullTranslate)}</span>
                     </div>
                 `;
             } else {
-                cardDiv.className = 'grid grid-cols-12 gap-1 items-center px-3 py-1.5 rounded hover:bg-[#0f0f1a] transition border-b border-[#2a2a4a] last:border-0';
+                cardDiv.className = 'grid grid-cols-12 gap-1 items-center px-3 py-1.5 rounded hover:bg-[#111111] transition border-b border-[#303030] last:border-0';
                 cardDiv.innerHTML = `
-                    <div class="col-span-1 text-center text-[11px] font-bold text-indigo-400">${globalIndex}</div>
+                    <div class="col-span-1 text-center text-[11px] font-bold text-[#e5e5e5]">${globalIndex}</div>
                     <div class="col-span-1 text-center">
                         <label class="cursor-pointer">
-                            <input type="checkbox" id="${checkId}" class="word-checkbox w-4 h-4 text-green-500 rounded border-[#3a3a5a] bg-[#0f0f1a] focus:ring-green-500" data-id="${card.id}">
+                            <input type="checkbox" id="${checkId}" aria-label="Select ${esc(fullWord)}" class="word-checkbox w-4 h-4 text-white rounded border-[#393939] bg-[#111111] focus:ring-[#737373]" data-id="${card.id}">
                         </label>
                     </div>
-                    <div class="col-span-3 text-white text-sm truncate cursor-pointer hover:text-indigo-300 transition word-clickable" title="Click to see full phrase" data-full="${escapeHtml(fullPhraseEn)}">${escapeHtml(shortPhraseEn)}</div>
-                    <div class="col-span-3 text-green-300 text-sm truncate cursor-pointer hover:text-green-200 transition translate-clickable" title="Click to see full phrase translation" data-full="${escapeHtml(fullPhraseRu)}">${escapeHtml(shortPhraseRu)}</div>
-                    <div class="col-span-2 text-indigo-300 text-sm truncate cursor-pointer hover:text-indigo-200 transition phrase-clickable" title="Click to see full word" data-full="${escapeHtml(fullWord)}">${escapeHtml(shortWord)}</div>
-                    <div class="col-span-2 text-green-300 text-sm truncate cursor-pointer hover:text-green-200 transition phrase-clickable" title="Click to see full word translation" data-full="${escapeHtml(fullTranslate)}">${escapeHtml(shortTranslate)}</div>
+                    <div class="col-span-3 text-white text-sm truncate cursor-pointer hover:text-[#e5e5e5] transition word-clickable" title="Click to see full phrase" data-full="${esc(fullPhraseEn)}">${escapeHtml(shortPhraseEn)}</div>
+                    <div class="col-span-3 text-gray-300 text-sm truncate cursor-pointer hover:text-white transition translate-clickable" title="Click to see full phrase translation" data-full="${esc(fullPhraseRu)}">${escapeHtml(shortPhraseRu)}</div>
+                    <div class="col-span-2 text-[#e5e5e5] text-sm truncate cursor-pointer hover:text-[#e5e5e5] transition phrase-clickable" title="Click to see full word" data-full="${esc(fullWord)}">${escapeHtml(shortWord)}</div>
+                    <div class="col-span-2 text-gray-300 text-sm truncate cursor-pointer hover:text-white transition phrase-clickable" title="Click to see full word translation" data-full="${esc(fullTranslate)}">${escapeHtml(shortTranslate)}</div>
                 `;
             }
             cardsContainer.appendChild(cardDiv);
@@ -934,7 +958,7 @@ async function loadToday() {
         btn.addEventListener('click', function(e) {
             e.preventDefault();
             const dictName = this.dataset.dict;
-            const dictBlock = this.closest('.bg-\\[\\#1a1a2e\\].rounded-2xl');
+            const dictBlock = this.closest('.bg-\\[\\#1a1a1a\\].rounded-2xl');
             
             const cardElements = dictBlock.querySelectorAll('[data-card-id]');
             const cards = [];
@@ -996,7 +1020,7 @@ async function loadToday() {
             e.stopPropagation();
             
             const dictName = this.dataset.dict;
-            const dictBlock = this.closest('.bg-\\[\\#1a1a2e\\].rounded-2xl');
+            const dictBlock = this.closest('.bg-\\[\\#1a1a1a\\].rounded-2xl');
             if (!dictBlock) {
                 alert('❌ Error: Dictionary block not found!');
                 return;
@@ -1023,12 +1047,12 @@ async function loadToday() {
                 showToast(`${words.length} word(s) copied to clipboard`, 'success');
                 const originalText = btn.textContent;
                 btn.textContent = '✅ Copied!';
-                btn.classList.remove('bg-blue-500', 'hover:bg-blue-600');
+                btn.classList.remove('bg-[#222222]', 'hover:bg-[#393939]');
                 btn.classList.add('bg-green-500', 'hover:bg-green-600');
                 setTimeout(() => {
                     btn.textContent = originalText;
                     btn.classList.remove('bg-green-500', 'hover:bg-green-600');
-                    btn.classList.add('bg-blue-500', 'hover:bg-blue-600');
+                    btn.classList.add('bg-[#222222]', 'hover:bg-[#393939]');
                 }, 2000);
             } else {
                 showToast('Failed to copy', 'error');
@@ -1053,13 +1077,14 @@ async function loadToday() {
     document.querySelectorAll('.phrase-clickable').forEach(el => {
         el.addEventListener('click', function() {
             const fullText = this.dataset.full;
-            showTextModal('Word', fullText, '📖');
+            const word = this.closest('[data-card-id]')?.querySelector('.phrase-clickable');
+            showTextModal(this === word ? 'Word' : 'Translation', fullText, '📖', word?.dataset.full);
         });
     });
     
     document.querySelectorAll('.word-checkbox').forEach(checkbox => {
         checkbox.addEventListener('change', function() {
-            const dictBlock = this.closest('.bg-\\[\\#1a1a2e\\].rounded-2xl');
+            const dictBlock = this.closest('.bg-\\[\\#1a1a1a\\].rounded-2xl');
             const checkedCount = dictBlock.querySelectorAll('.word-checkbox:checked').length;
             const countSpan = dictBlock.querySelector(`[class*="checked-count-"]`);
             if (countSpan) countSpan.textContent = checkedCount;
@@ -1070,7 +1095,7 @@ async function loadToday() {
         btn.addEventListener('click', function(e) {
             e.preventDefault();
             const dictName = this.dataset.dict;
-            const dictBlock = this.closest('.bg-\\[\\#1a1a2e\\].rounded-2xl');
+            const dictBlock = this.closest('.bg-\\[\\#1a1a1a\\].rounded-2xl');
             const checkedBoxes = dictBlock.querySelectorAll('.word-checkbox:checked');
             const checkedCount = checkedBoxes.length;
             
@@ -1100,7 +1125,7 @@ async function loadToday() {
         btn.addEventListener('click', function(e) {
             e.preventDefault();
             const interval = parseInt(this.dataset.interval);
-            const dictBlock = this.closest('.bg-\\[\\#1a1a2e\\].rounded-2xl');
+            const dictBlock = this.closest('.bg-\\[\\#1a1a1a\\].rounded-2xl');
             const promises = [];
             const count = dictBlock.querySelectorAll('.word-checkbox').length;
             dictBlock.querySelectorAll('.word-checkbox').forEach(cb => {
@@ -1131,7 +1156,7 @@ async function loadToday() {
                 return;
             }
             
-            const dictBlock = this.closest('.bg-\\[\\#1a1a2e\\].rounded-2xl');
+            const dictBlock = this.closest('.bg-\\[\\#1a1a1a\\].rounded-2xl');
             const promises = [];
             dictBlock.querySelectorAll('.word-checkbox').forEach(cb => {
                 promises.push(postponeCard(cb.dataset.id, interval));
@@ -1149,11 +1174,12 @@ async function loadToday() {
 // ===== LOAD LIBRARY =====
 async function loadDictionaries() {
     console.log('📚 loadDictionaries called');
-    const dictMap = await getAllDictionaries();
     const container = document.getElementById('dictList');
+    const dictMap = await loadPanel(container, 'dictionaries', getAllDictionaries);
+    if (!dictMap) return;
     
     if (dictMap.size === 0) {
-        container.innerHTML = '<div class="bg-[#0f0f1a] rounded-xl p-8 text-center text-gray-400 border border-[#2a2a4a]">📭 No dictionaries. Create your first!</div>';
+        container.innerHTML = '<div class="bg-[#111111] rounded-xl p-8 text-center text-gray-400 border border-[#303030]">📭 No dictionaries. Create your first!</div>';
         return;
     }
     
@@ -1197,10 +1223,10 @@ async function loadDictionaries() {
         monthBlock.className = 'mb-4';
         
         const monthHeader = document.createElement('div');
-        monthHeader.className = 'bg-gradient-to-r from-indigo-600/20 to-purple-600/20 rounded-xl p-3 mb-2 border border-[#2a2a4a]';
+        monthHeader.className = ' bg-[#222222] rounded-xl p-3 mb-2 border border-[#303030]';
         monthHeader.innerHTML = `
             <div class="flex justify-between items-center">
-                <span class="text-lg font-bold text-indigo-400">📅 ${escapeHtml(monthData.display)}</span>
+                <span class="text-lg font-bold text-[#e5e5e5]">📅 ${escapeHtml(monthData.display)}</span>
                 <span class="text-sm text-gray-400">${monthData.dictionaries.length} dictionary${monthData.dictionaries.length > 1 ? 's' : ''}</span>
             </div>
         `;
@@ -1208,7 +1234,7 @@ async function loadDictionaries() {
         
         for (const { dictName, cards } of monthData.dictionaries) {
             const dictBlock = document.createElement('div');
-            dictBlock.className = 'border border-[#2a2a4a] rounded-xl overflow-hidden bg-[#1a1a2e] mb-2 ml-2';
+            dictBlock.className = 'border border-[#303030] rounded-xl overflow-hidden bg-[#1a1a1a] mb-2 ml-2';
             
             const firstCard = cards[0];
             let createdDate = 'Unknown date';
@@ -1220,15 +1246,15 @@ async function loadDictionaries() {
             }
             
             dictBlock.innerHTML = `
-                <div class="flex justify-between items-center p-4 bg-[#0f0f1a] hover:bg-[#1a1a2e] cursor-pointer transition">
+                <div class="flex justify-between items-center p-4 bg-[#111111] hover:bg-[#1a1a1a] cursor-pointer transition">
                     <div class="flex items-center gap-3">
-                        <span class="font-bold text-lg text-indigo-400">📘 ${escapeHtml(dictName)}</span>
+                        <span class="font-bold text-lg text-[#e5e5e5]">📘 ${escapeHtml(dictName)}</span>
                         <span class="text-xs text-gray-500">${escapeHtml(createdDate)}</span>
-                        <span class="text-xs bg-indigo-600/30 text-indigo-300 px-2 py-0.5 rounded-full border border-indigo-500/30">${cards.length} words</span>
+                        <span class="text-xs bg-[#222222]/30 text-[#e5e5e5] px-2 py-0.5 rounded-full border border-[#303030]/30">${cards.length} words</span>
                     </div>
                     <span class="toggle-icon text-gray-400">▼</span>
                 </div>
-                <div class="dict-content hidden p-3 border-t border-[#2a2a4a]">
+                <div class="dict-content hidden p-3 border-t border-[#303030]">
                     <!-- SAVE ALL button (saves only changed cards in one batch) -->
                     <div class="flex items-center justify-between mb-2 gap-2">
                         <span class="text-xs text-gray-500">✏️ Edit fields and click Save All — only changed cards will be saved</span>
@@ -1238,7 +1264,7 @@ async function loadDictionaries() {
                     </div>
                     <div class="overflow-x-auto">
                         <table class="w-full text-sm">
-                            <thead class="bg-[#0f0f1a]">
+                            <thead class="bg-[#111111]">
                                 <tr>
                                     <th class="p-2 text-left text-gray-400">#</th>
                                     <th class="p-2 text-left text-gray-400">Word</th>
@@ -1266,7 +1292,7 @@ async function loadDictionaries() {
             let idx = 1;
             cards.forEach(card => {
                 const row = tbody.insertRow();
-                row.className = 'border-b border-[#2a2a4a] hover:bg-[#0f0f1a] transition';
+                row.className = 'border-b border-[#303030] hover:bg-[#111111] transition';
                 row.dataset.cardId = card.id;
 
                 const initial = {
@@ -1278,13 +1304,13 @@ async function loadDictionaries() {
                 originalValues.set(card.id, { ...initial });
 
                 row.insertCell(0).innerHTML = `<span class="text-xs text-gray-500">${idx}</span>`;
-                row.insertCell(1).innerHTML = `<input class="edit-input w-full p-1 border border-[#2a2a4a] rounded text-sm bg-[#0f0f1a] text-gray-200 focus:border-indigo-500 transition" data-field="word" value="${escapeHtml(initial.word)}">`;
-                row.insertCell(2).innerHTML = `<input class="edit-input w-full p-1 border border-[#2a2a4a] rounded text-sm bg-[#0f0f1a] text-gray-200 focus:border-indigo-500 transition" data-field="translation" value="${escapeHtml(initial.translation)}">`;
-                row.insertCell(3).innerHTML = `<input class="edit-input w-full p-1 border border-[#2a2a4a] rounded text-sm bg-[#0f0f1a] text-gray-200 focus:border-indigo-500 transition" data-field="phraseEn" value="${escapeHtml(initial.phraseEn)}">`;
-                row.insertCell(4).innerHTML = `<input class="edit-input w-full p-1 border border-[#2a2a4a] rounded text-sm bg-[#0f0f1a] text-gray-200 focus:border-indigo-500 transition" data-field="phraseRu" value="${escapeHtml(initial.phraseRu)}">`;
-                row.insertCell(5).innerHTML = `<span class="text-xs bg-indigo-600/30 text-indigo-300 px-2 py-0.5 rounded-full border border-indigo-500/30">${card.interval || 1} days</span>`;
+                row.insertCell(1).innerHTML = `<input class="edit-input w-full p-1 border border-[#303030] rounded text-sm bg-[#111111] text-gray-200 focus:border-[#737373] transition" data-field="word" aria-label="English word" value="${escapeHtml(initial.word)}">`;
+                row.insertCell(2).innerHTML = `<input class="edit-input w-full p-1 border border-[#303030] rounded text-sm bg-[#111111] text-gray-200 focus:border-[#737373] transition" data-field="translation" aria-label="Russian translation" value="${escapeHtml(initial.translation)}">`;
+                row.insertCell(3).innerHTML = `<input class="edit-input w-full p-1 border border-[#303030] rounded text-sm bg-[#111111] text-gray-200 focus:border-[#737373] transition" data-field="phraseEn" aria-label="English phrase" value="${escapeHtml(initial.phraseEn)}">`;
+                row.insertCell(4).innerHTML = `<input class="edit-input w-full p-1 border border-[#303030] rounded text-sm bg-[#111111] text-gray-200 focus:border-[#737373] transition" data-field="phraseRu" aria-label="Russian phrase" value="${escapeHtml(initial.phraseRu)}">`;
+                row.insertCell(5).innerHTML = `<span class="text-xs bg-[#222222]/30 text-[#e5e5e5] px-2 py-0.5 rounded-full border border-[#303030]/30">${card.interval || 1} days</span>`;
                 row.insertCell(6).innerHTML = `<span class="text-xs text-gray-400">${escapeHtml(card.createdAt || formatDate(new Date()))}</span>`;
-                row.insertCell(7).innerHTML = `<button data-id="${card.id}" class="delete-card-btn text-red-400 hover:text-red-300 transition">🗑</button>`;
+                row.insertCell(7).innerHTML = `<button data-id="${card.id}" aria-label="Delete word" class="delete-card-btn text-red-400 hover:text-red-300 transition">🗑</button>`;
 
                 // Track edits in this row
                 row.querySelectorAll('.edit-input').forEach(inp => {
@@ -1318,9 +1344,12 @@ async function loadDictionaries() {
             });
             
             const headerDiv = dictBlock.querySelector('.flex.justify-between');
+            headerDiv.setAttribute('data-expand-control', '');
+            headerDiv.setAttribute('aria-expanded', 'false');
             headerDiv.addEventListener('click', function(e) {
                 const content = this.nextElementSibling;
                 content.classList.toggle('hidden');
+                this.setAttribute('aria-expanded', String(!content.classList.contains('hidden')));
                 const icon = this.querySelector('.toggle-icon');
                 icon.textContent = content.classList.contains('hidden') ? '▼' : '▲';
             });
@@ -1388,364 +1417,70 @@ async function loadDictionaries() {
 let currentFilter = 'week';
 let allCardsCache = [];
 let allPhrasesCache = [];
+let analyticsModel;
+let analyticsRequest = 0;
+const analyticsStatus = document.getElementById('analyticsStatus');
+const analyticsContent = document.getElementById('analyticsContent');
+const analyticsExport = document.getElementById('exportPdfBtn');
 
 async function loadAnalytics() {
-    console.log('📊 loadAnalytics called');
+    const request = ++analyticsRequest;
+    analyticsModel = null;
+    analyticsContent.classList.add('hidden');
+    analyticsContent.setAttribute('aria-busy', 'true');
+    analyticsExport.disabled = true;
+    analyticsStatus.dataset.state = 'loading';
+    analyticsStatus.textContent = 'Loading analytics…';
     try {
-        const [cardsData, phrasesData] = await Promise.all([
-            getAllCardsForAnalytics(),
-            getAllPhrases().catch(() => [])
-        ]);
-        allCardsCache = cardsData;
-        allPhrasesCache = phrasesData;
-    } catch (e) {
-        console.error('Analytics load error:', e);
-        allCardsCache = [];
-        allPhrasesCache = [];
+        const snapshot = await Promise.all([getAllCards(), getAllPhrases()]);
+        if (request !== analyticsRequest) return;
+        [allCardsCache, allPhrasesCache] = snapshot;
+        analyticsStatus.dataset.state = 'unverified';
+        analyticsStatus.textContent = allCardsCache.length || allPhrasesCache.length
+            ? 'Showing the available snapshot. It may be cached. Freshness is unverified.'
+            : 'The available snapshot contains no records. The server result could not be verified.';
+        applyAnalyticsFilter();
+        analyticsContent.classList.remove('hidden');
+        analyticsExport.disabled = false;
+    } catch (error) {
+        if (request !== analyticsRequest) return;
+        console.error('Analytics load failed:', error);
+        analyticsModel = null;
+        analyticsStatus.dataset.state = 'error';
+        analyticsStatus.textContent = 'Analytics could not load. Try again to retrieve the available records.';
+    } finally {
+        if (request === analyticsRequest) analyticsContent.removeAttribute('aria-busy');
     }
-    applyAnalyticsFilter();
 }
 
 function applyAnalyticsFilter() {
-    const cards = filterCardsByDate(allCardsCache, currentFilter);
-    
-    const totalDicts = new Set(cards.map(c => c.dictionaryName)).size;
-    const totalWords = cards.length;
-    const learnedWords = cards.filter(c => c.status === 'finished').length;
-    const remainingWords = cards.filter(c => c.status === 'active').length;
-    
-    document.getElementById('totalDicts').textContent = totalDicts;
-    document.getElementById('totalWords').textContent = totalWords;
-    document.getElementById('learnedWords').textContent = learnedWords;
-    document.getElementById('remainingWords').textContent = remainingWords;
-    
-    const total = totalWords || 1;
-    const learned = learnedWords || 0;
-    const percent = Math.round((learned / total) * 100);
-    document.getElementById('progressPercent').textContent = percent + '%';
-    document.getElementById('progressBar').style.width = percent + '%';
-    
-    updateTrend(cards);
-    renderSourcesText(cards);
-    renderPieChart(cards);
-    renderActivityChart(cards);
-    renderDictStats(cards);
-    renderExtraStats(cards);
-    
-    renderPhrasesCategoryStats(); 
-    
+    analyticsModel = buildAnalytics(allCardsCache, allPhrasesCache, currentFilter);
+    renderDashboard(analyticsModel);
     renderForecast(allCardsCache);
-
     window.dispatchEvent(new CustomEvent('analytics:rendered', { detail: { filter: currentFilter } }));
 }
 
-function filterCardsByDate(cards, filter) {
-    const now = new Date();
-    let filterDate = new Date();
-    
-    switch (filter) {
-        case 'day': filterDate.setDate(now.getDate() - 1); break;
-        case 'week': filterDate.setDate(now.getDate() - 7); break;
-        case 'month': filterDate.setDate(now.getDate() - 30); break;
-        case '6months': filterDate.setMonth(now.getMonth() - 6); break;
-        case 'year': filterDate.setFullYear(now.getFullYear() - 1); break;
-        case 'all': default: filterDate = new Date(0); break;
-    }
-    
-    return cards.filter(c => {
-        const created = c.createdAtRaw?.toDate ? c.createdAtRaw.toDate() : new Date(c.createdAtRaw);
-        return created >= filterDate;
-    });
-}
+const filterButtons = document.querySelectorAll('.filter-btn');
+filterButtons.forEach(button => button.addEventListener('click', () => {
+    currentFilter = button.dataset.filter;
+    for (const filter of filterButtons) filter.setAttribute('aria-pressed', String(filter === button));
+    if (analyticsModel) applyAnalyticsFilter();
+}));
+document.getElementById('refreshAnalyticsBtn').addEventListener('click', loadAnalytics);
+window.refreshAnalyticsExtra = loadAnalytics;
 
-function renderSourcesText(cards) {
-    const container = document.getElementById('sourcesStats');
-    if (!container) return;
-
-    const sources = { ai: 0, youtube: 0, website: 0, article: 0, film: 0, game: 0, self: 0, practice: 0, social: 0, book: 0, other: 0 };
-    cards.forEach(c => {
-        if (c.sources) {
-            c.sources.forEach(s => {
-                if (sources[s] !== undefined) sources[s]++;
-            });
-        }
-    });
-    
-    const labels = {
-        'ai': '🤖 AI', 'youtube': '▶️ YouTube', 'website': '🌐 Website', 'article': '📄 Article',
-        'film': '🎬 Film', 'game': '🎮 Game', 'practice': '🎯 In practice', 'social': '📱 Social media',
-        'book': '📖 Book', 'other': '📌 Other'
-    };
-    
-    container.innerHTML = Object.entries(sources)
-        .filter(([key, count]) => count > 0)
-        .map(([key, count]) => 
-            `<span class="bg-[#2a2a4a] px-3 py-1 rounded-full text-xs text-gray-300 border border-[#3a3a5a]">${labels[key] || key}: ${count}</span>`
-        ).join('');
-}
-
-function renderPieChart(cards) {
-    const container = document.getElementById('pieChartContainer');
-    if (!container) return;
-    
-    container.innerHTML = '';
-    
-    const sources = { ai: 0, youtube: 0, website: 0, article: 0, film: 0, game: 0, other: 0 };
-    cards.forEach(c => {
-        if (c.sources) {
-            c.sources.forEach(s => {
-                if (sources[s] !== undefined) sources[s]++;
-            });
-        }
-    });
-    
-    const total = Object.values(sources).reduce((a, b) => a + b, 0);
-    if (total === 0) {
-        container.innerHTML = '<div class="text-center text-gray-400 text-sm py-4">No source data available</div>';
-        return;
-    }
-    
-    const colors = ['#4f46e5', '#ef4444', '#06b6d4', '#f59e0b', '#ec4899', '#8b5cf6', '#6b7280'];
-    const labels = ['AI', 'YouTube', 'Website', 'Article', 'Film', 'Game', 'Other'];
-    const keys = ['ai', 'youtube', 'website', 'article', 'film', 'game', 'other'];
-    
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('width', '100%');
-    svg.setAttribute('height', '200');
-    svg.setAttribute('viewBox', '0 0 400 200');
-    svg.style.background = '#0f0f1a';
-    svg.style.borderRadius = '12px';
-    
-    const cx = 100, cy = 100, radius = 70;
-    let startAngle = -90;
-    
-    keys.forEach((key, index) => {
-        const count = sources[key] || 0;
-        if (count === 0) return;
-        
-        const angle = (count / total) * 360;
-        const endAngle = startAngle + angle;
-        
-        const startRad = (startAngle * Math.PI) / 180;
-        const endRad = (endAngle * Math.PI) / 180;
-        
-        const x1 = cx + radius * Math.cos(startRad);
-        const y1 = cy + radius * Math.sin(startRad);
-        const x2 = cx + radius * Math.cos(endRad);
-        const y2 = cy + radius * Math.sin(endRad);
-        
-        const largeArc = angle > 180 ? 1 : 0;
-        
-        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-        path.setAttribute('d', `M ${cx} ${cy} L ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} 1 ${x2} ${y2} Z`);
-        path.setAttribute('fill', colors[index % colors.length]);
-        path.setAttribute('stroke', '#1a1a2e');
-        path.setAttribute('stroke-width', '2');
-        svg.appendChild(path);
-        
-        startAngle = endAngle;
-    });
-    
-    let legendY = 30;
-    keys.forEach((key, index) => {
-        const count = sources[key] || 0;
-        if (count === 0) return;
-        
-        const pct = Math.round((count / total) * 100);
-        
-        const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-        rect.setAttribute('x', '210');
-        rect.setAttribute('y', legendY);
-        rect.setAttribute('width', '12');
-        rect.setAttribute('height', '12');
-        rect.setAttribute('fill', colors[index % colors.length]);
-        rect.setAttribute('rx', '2');
-        svg.appendChild(rect);
-        
-        const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-        text.setAttribute('x', '228');
-        text.setAttribute('y', legendY + 10);
-        text.setAttribute('font-size', '11');
-        text.setAttribute('fill', '#e5e7eb');
-        text.textContent = `${labels[index]}: ${count} (${pct}%)`;
-        svg.appendChild(text);
-        
-        legendY += 22;
-    });
-    
-    container.appendChild(svg);
-}
-
-function renderActivityChart(cards, filterDays = 14) {
-    const chartContainer = document.getElementById('chartContainer');
-    if (!chartContainer) return;
-    chartContainer.innerHTML = '';
-    
-    let daysToShow = 14;
-    switch (currentFilter) {
-        case 'day': daysToShow = 1; break;
-        case 'week': daysToShow = 7; break;
-        case 'month': daysToShow = 30; break;
-        case '6months': daysToShow = 180; break;
-        case 'year': daysToShow = 365; break;
-        case 'all': default: daysToShow = 14; break;
-    }
-    
-    const today = new Date();
-    const chartData = [];
-    
-    if (daysToShow <= 30) {
-        for (let i = daysToShow - 1; i >= 0; i--) {
-            const date = new Date(today);
-            date.setDate(date.getDate() - i);
-            const dateStr = date.toLocaleDateString('en', { day: '2-digit', month: 'short' });
-            const count = cards.filter(c => {
-                const created = c.createdAtRaw?.toDate ? c.createdAtRaw.toDate() : new Date(c.createdAtRaw);
-                return created.toDateString() === date.toDateString();
-            }).length;
-            chartData.push({ label: dateStr, count });
-        }
-    } else {
-        const weeksToShow = Math.ceil(daysToShow / 7);
-        for (let i = weeksToShow - 1; i >= 0; i--) {
-            const startDate = new Date(today);
-            startDate.setDate(startDate.getDate() - (i * 7 + 6));
-            const endDate = new Date(today);
-            endDate.setDate(endDate.getDate() - (i * 7));
-            
-            const weekLabel = `${startDate.toLocaleDateString('en', { day: '2-digit', month: 'short' })} - ${endDate.toLocaleDateString('en', { day: '2-digit', month: 'short' })}`;
-            
-            const count = cards.filter(c => {
-                const created = c.createdAtRaw?.toDate ? c.createdAtRaw.toDate() : new Date(c.createdAtRaw);
-                return created >= startDate && created <= endDate;
-            }).length;
-            
-            chartData.push({ label: weekLabel, count });
-        }
-    }
-    
-    const max = Math.max(...chartData.map(d => d.count), 1);
-    
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('width', '100%');
-    svg.setAttribute('height', '160');
-    
-    const totalPoints = chartData.length;
-    const viewBoxWidth = Math.max(totalPoints * 40, 400);
-    svg.setAttribute('viewBox', `0 0 ${viewBoxWidth} 160`);
-    svg.style.background = '#0f0f1a';
-    svg.style.borderRadius = '12px';
-    svg.style.width = '100%';
-    
-    const paddingX = 20;
-    const chartWidth = viewBoxWidth - paddingX * 2;
-    const chartHeight = 120;
-    const bottomY = 140;
-    
-    const points = chartData.map((item, index) => {
-        const x = paddingX + (index / Math.max(totalPoints - 1, 1)) * chartWidth;
-        const y = bottomY - (item.count / max) * chartHeight;
-        return `${x},${y}`;
-    }).join(' ');
-    
-    const areaPoints = chartData.map((item, index) => {
-        const x = paddingX + (index / Math.max(totalPoints - 1, 1)) * chartWidth;
-        const y = bottomY - (item.count / max) * chartHeight;
-        return `${x},${y}`;
-    }).join(' ');
-    
-    const polygonPoints = `${paddingX},${bottomY} ${areaPoints} ${viewBoxWidth - paddingX},${bottomY}`;
-    
-    const polygon = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
-    polygon.setAttribute('points', polygonPoints);
-    polygon.setAttribute('fill', 'rgba(79, 70, 229, 0.2)');
-    svg.appendChild(polygon);
-    
-    const polyline = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
-    polyline.setAttribute('points', points);
-    polyline.setAttribute('fill', 'none');
-    polyline.setAttribute('stroke', '#4f46e5');
-    polyline.setAttribute('stroke-width', '3');
-    polyline.setAttribute('stroke-linecap', 'round');
-    polyline.setAttribute('stroke-linejoin', 'round');
-    svg.appendChild(polyline);
-    
-    chartData.forEach((item, index) => {
-        const x = paddingX + (index / Math.max(totalPoints - 1, 1)) * chartWidth;
-        const y = bottomY - (item.count / max) * chartHeight;
-        
-        const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-        circle.setAttribute('cx', x);
-        circle.setAttribute('cy', y);
-        circle.setAttribute('r', '4');
-        circle.setAttribute('fill', '#4f46e5');
-        circle.setAttribute('stroke', '#1a1a2e');
-        circle.setAttribute('stroke-width', '2');
-        svg.appendChild(circle);
-        
-        if (totalPoints <= 30) {
-            const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-            text.setAttribute('x', x);
-            text.setAttribute('y', bottomY + 15);
-            text.setAttribute('text-anchor', 'middle');
-            text.setAttribute('font-size', '8');
-            text.setAttribute('fill', '#6b7280');
-            text.setAttribute('transform', totalPoints > 14 ? `rotate(-45, ${x}, ${bottomY + 15})` : '');
-            text.textContent = item.label;
-            svg.appendChild(text);
-        }
-        
-        if (item.count > 0) {
-            const valueText = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-            valueText.setAttribute('x', x);
-            valueText.setAttribute('y', y - 8);
-            valueText.setAttribute('text-anchor', 'middle');
-            valueText.setAttribute('font-size', '9');
-            valueText.setAttribute('fill', '#818cf8');
-            valueText.setAttribute('font-weight', 'bold');
-            valueText.textContent = item.count;
-            svg.appendChild(valueText);
-        }
-    });
-    
-    chartContainer.appendChild(svg);
-}
-
-function renderExtraStats(cards) {
-    const totalCards = cards.length;
-    const avgWordsPerDay = totalCards > 0 ? Math.round(totalCards / 30) : 0;
-    const completionRate = totalCards > 0 ? Math.round((cards.filter(c => c.status === 'finished').length / totalCards) * 100) : 0;
-    const activeDictionaries = new Set(cards.map(c => c.dictionaryName)).size;
-
-    let container = document.getElementById('extraStats');
-    if (!container) {
-        const anchor = document.getElementById('totalDicts')?.closest('.grid');
-        if (!anchor) return;
-        container = document.createElement('div');
-        container.id = 'extraStats';
-        container.className = 'grid grid-cols-2 gap-3 mb-4';
-        anchor.after(container);
-    }
-
-    container.innerHTML = `
-        <div class="bg-black rounded-xl p-3 text-center border border-[#222222]">
-            <div class="text-2xl font-bold text-white">${avgWordsPerDay}</div>
-            <div class="text-xs text-gray-400">📊 Avg words/day</div>
-        </div>
-        <div class="bg-black rounded-xl p-3 text-center border border-[#222222]">
-            <div class="text-2xl font-bold text-white">${completionRate}%</div>
-            <div class="text-xs text-gray-400">🎯 Completion rate</div>
-        </div>
-        <div class="bg-black rounded-xl p-3 text-center border border-[#222222]">
-            <div class="text-2xl font-bold text-white">${activeDictionaries}</div>
-            <div class="text-xs text-gray-400">📚 Active dictionaries</div>
-        </div>
-        <div class="bg-black rounded-xl p-3 text-center border border-[#222222]">
-            <div class="text-2xl font-bold text-white">${totalCards}</div>
-            <div class="text-xs text-gray-400">📝 Total cards</div>
-        </div>
-    `;
-}
+analyticsExport.addEventListener('click', () => {
+    if (!analyticsModel) return;
+    const report = buildReport(analyticsModel, analyticsStatus.textContent);
+    const url = URL.createObjectURL(new Blob([report], { type: 'text/plain;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `myWord_Analytics_${new Date().toISOString().slice(0, 10)}.txt`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
 
 // ===== FORECAST: даты → словари → слова =====
 function renderForecast(cards) {
@@ -1759,7 +1494,7 @@ function renderForecast(cards) {
     const activeCards = cards.filter(c => c.status === 'active');
     
     if (activeCards.length === 0 && !(allPhrasesCache || []).some(p => p.status === 'active')) {
-        container.innerHTML = '<div class="bg-[#0f0f1a] rounded-xl p-4 text-center text-gray-400 text-sm border border-[#2a2a4a]">No active cards to forecast</div>';
+        container.innerHTML = '<div class="bg-[#111111] rounded-xl p-4 text-center text-gray-400 text-sm border border-[#303030]">No active cards to forecast</div>';
         return;
     }
     
@@ -1768,10 +1503,11 @@ function renderForecast(cards) {
     today.setHours(0, 0, 0, 0);
     
     activeCards.forEach(card => {
+        if (!card.nextReviewDate) return;
         const nextDate = card.nextReviewDate?.toDate ? card.nextReviewDate.toDate() : new Date(card.nextReviewDate);
         if (isNaN(nextDate.getTime())) return;
         nextDate.setHours(0, 0, 0, 0);
-        const dateKey = nextDate.toISOString().slice(0, 10);
+        const dateKey = nextDate.getTime();
         
         if (!byDate.has(dateKey)) {
             byDate.set(dateKey, { date: nextDate, totalCount: 0, blocks: new Map(), phrases: [] });
@@ -1786,10 +1522,11 @@ function renderForecast(cards) {
     });
     
     (allPhrasesCache || []).filter(p => p.status === 'active').forEach(p => {
+        if (!p.nextReviewDate) return;
         const d = p.nextReviewDate?.toDate ? p.nextReviewDate.toDate() : new Date(p.nextReviewDate);
         if (isNaN(d.getTime())) return;
         d.setHours(0, 0, 0, 0);
-        const key = d.toISOString().slice(0, 10);
+        const key = d.getTime();
         if (!byDate.has(key)) byDate.set(key, { date: d, totalCount: 0, blocks: new Map(), phrases: [] });
         byDate.get(key).phrases.push(p);
     });
@@ -1799,7 +1536,7 @@ function renderForecast(cards) {
         .sort((a, b) => a.date - b.date);
     
     if (sorted.length === 0) {
-        container.innerHTML = '<div class="bg-[#0f0f1a] rounded-xl p-4 text-center text-gray-400 text-sm border border-[#2a2a4a]">No scheduled reviews</div>';
+        container.innerHTML = '<div class="bg-[#111111] rounded-xl p-4 text-center text-gray-400 text-sm border border-[#303030]">No scheduled reviews</div>';
         return;
     }
     
@@ -1820,20 +1557,20 @@ function renderForecast(cards) {
         const dateFull = entry.date.toLocaleDateString('en', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' });
         
         let badge = '';
-        let headerColor = 'from-indigo-600 to-purple-600';
-        if (diffDays === 0) { badge = '🔥 TODAY'; headerColor = 'from-red-600 to-red-700'; }
-        else if (diffDays === 1) { badge = '📅 TOMORROW'; headerColor = 'from-amber-600 to-orange-600'; }
-        else if (diffDays === 2) { badge = '📅 DAY AFTER TOMORROW'; headerColor = 'from-yellow-600 to-amber-600'; }
-        else if (diffDays < 0) { badge = '⚠️ OVERDUE'; headerColor = 'from-red-700 to-red-900'; }
+        let headerColor = '';
+        if (diffDays === 0) badge = 'Today';
+        else if (diffDays === 1) badge = 'Tomorrow';
+        else if (diffDays === 2) badge = 'In two days';
+        else if (diffDays < 0) { badge = '⚠️ OVERDUE'; headerColor = 'forecast-caution'; }
         else if (entry.totalCount >= OVERLOAD_THRESHOLD || blockCount >= BLOCK_OVERLOAD_THRESHOLD) {
-            badge = '⚠️ HEAVY DAY'; headerColor = 'from-orange-600 to-red-600';
+            badge = '⚠️ HEAVY DAY'; headerColor = 'forecast-caution';
         }
         
-        let loadColor = 'text-green-400';
+        let loadColor = 'text-gray-300';
         let loadLabel = '✅ OK';
-        if (entry.totalCount > 30 || blockCount >= 3) { loadColor = 'text-yellow-400'; loadLabel = '⚡ Medium'; }
-        if (entry.totalCount > 60 || blockCount >= 5) { loadColor = 'text-orange-400'; loadLabel = '⚠️ High'; }
-        if (entry.totalCount > 100 || blockCount >= 8) { loadColor = 'text-red-400'; loadLabel = '🔥 Very high'; }
+        if (entry.totalCount > 30 || blockCount >= 3) { loadColor = 'accent-yellow'; loadLabel = '⚡ Medium'; }
+        if (entry.totalCount > 60 || blockCount >= 5) { loadColor = 'accent-yellow'; loadLabel = '⚠️ High'; }
+        if (entry.totalCount > 100 || blockCount >= 8) { loadColor = 'accent-yellow'; loadLabel = '🔥 Very high'; }
         
         const blockId = `forecast-block-${idx}`;
         const blockEntries = Array.from(entry.blocks.entries());
@@ -1846,26 +1583,26 @@ function renderForecast(cards) {
                 const safePhraseEn = escapeHtml(c.phraseEn || c.phrase || '');
                 const safePhraseRu = escapeHtml(c.phraseRu || '');
                 return `
-                    <div class="flex items-start gap-2 py-1.5 px-3 border-b border-[#2a2a4a]/30 last:border-0">
+                    <div class="flex items-start gap-2 py-1.5 px-3 border-b border-[#303030]/30 last:border-0">
                         <span class="text-[10px] text-gray-500 w-6 shrink-0 text-right mt-1">${i + 1}.</span>
                         <div class="flex-1 min-w-0">
                             <div class="flex flex-wrap items-baseline gap-2">
-                                <span class="text-indigo-300 text-sm font-semibold">${safeWord}</span>
+                                <span class="text-[#e5e5e5] text-sm font-semibold">${safeWord}</span>
                                 <span class="text-gray-500 text-xs">→</span>
-                                <span class="text-green-300 text-sm">${safeTrans}</span>
+                                <span class="text-gray-300 text-sm">${safeTrans}</span>
                             </div>
                             ${safePhraseEn ? `<div class="text-white/80 text-xs mt-0.5">📖 ${safePhraseEn}</div>` : ''}
-                            ${safePhraseRu ? `<div class="text-green-300/60 text-xs mt-0.5">→ ${safePhraseRu}</div>` : ''}
+                            ${safePhraseRu ? `<div class="text-gray-400 text-xs mt-0.5">→ ${safePhraseRu}</div>` : ''}
                         </div>
                     </div>
                 `;
             }).join('');
             
             blocksHtml += `
-                <div class="mb-2 last:mb-0 bg-[#0f0f1a] rounded-lg border border-[#2a2a4a] overflow-hidden">
-                    <div class="flex items-center justify-between px-3 py-2 bg-gradient-to-r from-indigo-900/40 to-purple-900/40 border-b border-[#2a2a4a]">
-                        <span class="text-indigo-300 text-sm font-bold truncate">📘 ${escapeHtml(blockName)}</span>
-                        <span class="text-[10px] bg-indigo-600/30 text-indigo-300 px-2 py-0.5 rounded-full font-bold border border-indigo-500/30 shrink-0 ml-2">
+                <div class="mb-2 last:mb-0 bg-[#111111] rounded-lg border border-[#303030] overflow-hidden">
+                    <div class="flex items-center justify-between px-3 py-2  bg-[#222222] border-b border-[#303030]">
+                        <span class="text-[#e5e5e5] text-sm font-bold truncate">📘 ${escapeHtml(blockName)}</span>
+                        <span class="text-[10px] bg-[#222222]/30 text-[#e5e5e5] px-2 py-0.5 rounded-full font-bold border border-[#303030]/30 shrink-0 ml-2">
                             ${blockCards.length} ${blockCards.length === 1 ? 'word' : 'words'}
                         </span>
                     </div>
@@ -1875,21 +1612,21 @@ function renderForecast(cards) {
         });
         
         const phrasesHtml = entry.phrases.length ? `
-            <div class="mb-2 bg-[#0f0f1a] rounded-lg border border-[#2a2a4a] p-2">
+            <div class="mb-2 bg-[#111111] rounded-lg border border-[#303030] p-2">
                 <div class="text-sm font-bold text-white px-1 pb-1">💬 Phrases (${entry.phrases.length})</div>
                 ${entry.phrases.map((p, i) => `
                     <div class="text-sm px-1 py-0.5">
                         <span class="text-gray-500">${i + 1}.</span>
                         <span class="text-white">${escapeHtml(p.english || '')}</span>
                         <span class="text-gray-500">→</span>
-                        <span class="text-green-400">${escapeHtml(p.russian || '')}</span>
+                        <span class="text-gray-300">${escapeHtml(p.russian || '')}</span>
                     </div>`).join('')}
             </div>` : '';
 
         const block = document.createElement('div');
-        block.className = 'bg-[#1a1a2e] rounded-xl border border-[#2a2a4a] overflow-hidden';
+        block.className = 'bg-[#1a1a1a] rounded-xl border border-[#303030] overflow-hidden';
         block.innerHTML = `
-            <div class="forecast-header bg-gradient-to-r ${headerColor} px-4 py-3 cursor-pointer select-none hover:opacity-90 transition" data-target="${blockId}">
+            <div aria-expanded="false" aria-controls="${blockId}" class="forecast-header  ${headerColor} px-4 py-3 cursor-pointer select-none hover:opacity-90 transition" data-target="${blockId}">
                 <div class="flex justify-between items-center gap-2">
                     <div class="flex items-center gap-2 flex-wrap">
                         ${badge ? `<span class="text-[10px] font-bold bg-white/25 px-2 py-0.5 rounded-full text-white">${badge}</span>` : ''}
@@ -1905,7 +1642,7 @@ function renderForecast(cards) {
             </div>
             <div id="${blockId}" class="forecast-content hidden p-2">
                 ${blocksHtml}${phrasesHtml}
-                <div class="mt-2 px-3 py-2 bg-[#0f0f1a] rounded-lg border border-[#2a2a4a] flex justify-between items-center text-[10px]">
+                <div class="mt-2 px-3 py-2 bg-[#111111] rounded-lg border border-[#303030] flex justify-between items-center text-[10px]">
                     <span class="text-gray-500">💡 ${blockCount} block(s) • ${entry.totalCount} words total on this day</span>
                     <span class="${loadColor} font-bold">${loadLabel}</span>
                 </div>
@@ -1919,23 +1656,23 @@ function renderForecast(cards) {
     const busiestDay = sorted.reduce((max, d) => d.totalCount > max.totalCount ? d : max, sorted[0]);
     
     const summary = document.createElement('div');
-    summary.className = 'bg-[#0f0f1a] rounded-xl p-3 border border-[#2a2a4a] grid grid-cols-4 gap-2 text-center text-xs mt-3';
+    summary.className = 'bg-[#111111] rounded-xl p-3 border border-[#303030] grid grid-cols-4 gap-2 text-center text-xs mt-3';
     summary.innerHTML = `
         <div>
-            <div class="text-indigo-400 font-bold text-lg">${sorted.length}</div>
+            <div class="text-[#e5e5e5] font-bold text-lg">${sorted.length}</div>
             <div class="text-gray-500">📅 Days</div>
         </div>
         <div>
-            <div class="text-green-400 font-bold text-lg">${totalScheduled}</div>
+            <div class="text-white font-bold text-lg">${totalScheduled}</div>
             <div class="text-gray-500">📝 Words</div>
         </div>
         <div>
-            <div class="text-amber-400 font-bold text-lg">${avgPerDay}</div>
-            <div class="text-gray-500">📊 Avg</div>
+            <div class="text-white font-bold text-lg">${avgPerDay}</div>
+            <div class="text-gray-500">Words / scheduled day</div>
         </div>
         <div>
-            <div class="text-red-400 font-bold text-lg">${busiestDay.totalCount}</div>
-            <div class="text-gray-500">🔥 Max</div>
+            <div class="text-white font-bold text-lg">${busiestDay.totalCount}</div>
+            <div class="text-gray-500">Peak words</div>
         </div>
     `;
     container.appendChild(summary);
@@ -1945,7 +1682,7 @@ function renderForecast(cards) {
             const targetId = this.dataset.target;
             const content = document.getElementById(targetId);
             const icon = this.querySelector('.toggle-icon');
-            
+            this.setAttribute('aria-expanded', String(content.classList.contains('hidden')));
             if (content.classList.contains('hidden')) {
                 content.classList.remove('hidden');
                 icon.textContent = '▲';
@@ -1960,6 +1697,7 @@ function renderForecast(cards) {
     const firstHeader = container.querySelector('.forecast-header');
     if (firstContent && firstHeader) {
         firstContent.classList.remove('hidden');
+        firstHeader.setAttribute('aria-expanded', 'true');
         const icon = firstHeader.querySelector('.toggle-icon');
         if (icon) icon.textContent = '▲';
     }
@@ -1969,11 +1707,11 @@ function renderForecast(cards) {
             const worst = overloadDays.reduce((max, d) => d.totalCount > max.totalCount ? d : max, overloadDays[0]);
             const worstDate = worst.date.toLocaleDateString('en', { day: '2-digit', month: 'short', year: 'numeric' });
             warningEl.innerHTML = `
-                <div class="bg-red-600/10 border border-red-500/30 rounded-xl p-3 text-xs">
+                <div class="forecast-caution bg-[#222222] border border-[#303030] rounded-xl p-3 text-xs">
                     <div class="flex items-start gap-2">
                         <span class="text-xl">⚠️</span>
                         <div>
-                            <div class="font-bold text-red-400 mb-1">Overload warning!</div>
+                            <div class="font-bold accent-yellow mb-1">Overload warning!</div>
                             <div class="text-gray-300">
                                 <b>${overloadDays.length}</b> day(s) with ≥${OVERLOAD_THRESHOLD} words.
                                 Worst: <b>${worstDate}</b> — <b>${worst.totalCount}</b> words.
@@ -1985,154 +1723,12 @@ function renderForecast(cards) {
         } else {
             warningEl.innerHTML = `
                 <div class="bg-green-600/10 border border-green-500/30 rounded-xl p-2 text-xs text-green-400 text-center">
-                    ✅ No overload detected — schedule looks balanced
+                    ✅ No date reaches the 50-word workload threshold
                 </div>
             `;
         }
     }
 }
-
-function updateTrend(cards) {
-    const today = new Date();
-    const sevenDaysAgo = new Date();
-    sevenDaysAgo.setDate(today.getDate() - 7);
-    
-    const learnedThisWeek = cards.filter(c => {
-        const created = c.createdAtRaw?.toDate ? c.createdAtRaw.toDate() : new Date(c.createdAtRaw);
-        return c.status === 'finished' && created >= sevenDaysAgo;
-    }).length;
-    
-    const learnedLastWeek = cards.filter(c => {
-        const created = c.createdAtRaw?.toDate ? c.createdAtRaw.toDate() : new Date(c.createdAtRaw);
-        const lastWeekStart = new Date(sevenDaysAgo);
-        lastWeekStart.setDate(lastWeekStart.getDate() - 7);
-        return c.status === 'finished' && created >= lastWeekStart && created < sevenDaysAgo;
-    }).length;
-    
-    const trendIcon = document.getElementById('trendIcon');
-    const trendText = document.getElementById('trendText');
-    const trendDetail = document.getElementById('trendDetail');
-    
-    if (!trendIcon || !trendText || !trendDetail) return;
-    
-    if (learnedThisWeek > learnedLastWeek) {
-        trendIcon.textContent = '📈';
-        trendText.textContent = '🚀 Getting faster!';
-        trendText.className = 'text-sm font-bold text-green-400';
-        trendDetail.textContent = `${learnedThisWeek} words learned this week (↑ ${learnedThisWeek - learnedLastWeek} more than last week)`;
-    } else if (learnedThisWeek < learnedLastWeek) {
-        trendIcon.textContent = '📉';
-        trendText.textContent = '🐢 Slowing down';
-        trendText.className = 'text-sm font-bold text-red-400';
-        trendDetail.textContent = `${learnedThisWeek} words learned this week (↓ ${learnedLastWeek - learnedThisWeek} less than last week)`;
-    } else {
-        trendIcon.textContent = '➡️';
-        trendText.textContent = '⚖️ Steady pace';
-        trendText.className = 'text-sm font-bold text-gray-400';
-        trendDetail.textContent = `${learnedThisWeek} words learned this week (same as last week)`;
-    }
-}
-
-async function renderDictStats(cards) {
-    const container = document.getElementById('dictStatsContainer');
-    if (!container) return;
-    const dictMap = new Map();
-    
-    for (const card of cards) {
-        const name = card.dictionaryName || 'No dictionary';
-        if (!dictMap.has(name)) dictMap.set(name, { total: 0, learned: 0 });
-        const stats = dictMap.get(name);
-        stats.total++;
-        if (card.status === 'finished') stats.learned++;
-    }
-    
-    container.innerHTML = '';
-    for (const [name, stats] of dictMap) {
-        const pct = stats.total > 0 ? Math.round((stats.learned / stats.total) * 100) : 0;
-        const div = document.createElement('div');
-        div.className = 'flex items-center justify-between text-xs border-b border-[#2a2a4a] py-1.5';
-        div.innerHTML = `
-            <span class="font-medium text-gray-300 truncate max-w-[120px]" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
-            <div class="flex items-center gap-2 flex-1 ml-2">
-                <div class="flex-1 bg-[#2a2a4a] rounded-full h-1.5">
-                    <div class="bg-indigo-500 h-1.5 rounded-full transition-all duration-500" style="width: ${pct}%"></div>
-                </div>
-                <span class="text-gray-400 min-w-[40px] text-right">${stats.learned}/${stats.total}</span>
-            </div>
-        `;
-        container.appendChild(div);
-    }
-    
-    if (dictMap.size === 0) {
-        container.innerHTML = '<div class="text-center text-gray-400 text-xs py-2">No dictionaries yet</div>';
-    }
-}
-
-document.querySelectorAll('.filter-btn').forEach(btn => {
-    btn.addEventListener('click', function() {
-        document.querySelectorAll('.filter-btn').forEach(b => {
-            b.classList.remove('bg-indigo-500', 'text-white');
-            b.classList.add('bg-[#2a2a4a]', 'text-gray-300');
-        });
-        this.classList.remove('bg-[#2a2a4a]', 'text-gray-300');
-        this.classList.add('bg-indigo-500', 'text-white');
-        
-        currentFilter = this.dataset.filter;
-        applyAnalyticsFilter();
-    });
-});
-
-async function getAllCardsForAnalytics() {
-    return await getAllCards();
-}
-
-document.getElementById('exportPdfBtn').addEventListener('click', function() {
-    const totalDicts = document.getElementById('totalDicts').textContent;
-    const totalWords = document.getElementById('totalWords').textContent;
-    const learnedWords = document.getElementById('learnedWords').textContent;
-    const remainingWords = document.getElementById('remainingWords').textContent;
-    const progress = document.getElementById('progressPercent').textContent;
-    const trendText = document.getElementById('trendText').textContent;
-    const trendDetail = document.getElementById('trendDetail').textContent;
-    
-    const sourcesEl = document.getElementById('sourcesStats');
-    const sourcesText = sourcesEl ? sourcesEl.textContent : 'No sources';
-    
-    const report = `
-========================================
-        SRS TRAINER REPORT
-========================================
-Date: ${new Date().toLocaleString()}
-Filter: ${currentFilter}
-
----------- STATISTICS ----------
-📚 Dictionaries:      ${totalDicts}
-📝 Total Words:       ${totalWords}
-✅ Learned:           ${learnedWords}
-⏳ Remaining:         ${remainingWords}
-📊 Progress:          ${progress}
-
----------- TREND ----------
-${trendText}
-${trendDetail}
-
----------- SOURCES ----------
-${sourcesText}
-
-========================================
-    SRS Trainer — Smart Learning
-========================================
-    `;
-    
-    const blob = new Blob([report], { type: 'text/plain;charset=utf-8' });
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = `SRS_Report_${new Date().toISOString().slice(0,10)}.txt`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(link.href);
-});
 
 // ===== СОХРАНЕНИЕ СЛОВАРЯ (валидация + таблица дублей) =====
 document.getElementById('saveDictBtn').addEventListener('click', async function() {
@@ -2204,8 +1800,9 @@ document.getElementById('saveDictBtn').addEventListener('click', async function(
             savedLinks = [];
             renderSelectedSources();
             document.querySelectorAll('.source-btn').forEach(b => {
-                b.classList.remove('bg-indigo-500', 'text-white');
-                b.classList.add('bg-[#2a2a4a]', 'text-gray-300');
+                b.setAttribute('aria-pressed', 'false');
+                b.classList.remove('bg-[#222222]', 'text-white');
+                b.classList.add('bg-[#303030]', 'text-gray-300');
             });
             showScreen('today');
         } catch (e) {
@@ -2226,34 +1823,34 @@ function showDuplicatesTable(duplicates) {
 
         const modal = document.createElement('div');
         modal.id = 'duplicatesModal';
-        modal.className = 'fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm';
+        modal.className = 'fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 ';
 
         const rows = duplicates.map((d, i) => `
-            <tr class="border-b border-[#2a2a4a] hover:bg-[#0f0f1a]">
+            <tr class="border-b border-[#303030] hover:bg-[#111111]">
                 <td class="p-2 text-xs text-gray-500">${i + 1}</td>
                 <td class="p-2">
-                    <select class="dup-decision w-full bg-[#0f0f1a] text-gray-200 text-xs rounded p-1 border border-[#2a2a4a]" data-line="${d.lineNum}">
+                    <select class="dup-decision w-full bg-[#111111] text-gray-200 text-xs rounded p-1 border border-[#303030]" data-line="${d.lineNum}">
                         <option value="add">➕ Добавить</option>
                         <option value="reject">🚫 Отклонить</option>
                     </select>
                 </td>
-                <td class="p-2 text-indigo-300 text-xs">${escapeHtml(d.phraseEn)}</td>
-                <td class="p-2 text-green-300 text-xs">${escapeHtml(d.phraseRu)}</td>
-                <td class="p-2 text-indigo-300 text-xs">${escapeHtml(d.word)}</td>
-                <td class="p-2 text-green-300 text-xs">${escapeHtml(d.translation)}</td>
+                <td class="p-2 text-[#e5e5e5] text-xs">${escapeHtml(d.phraseEn)}</td>
+                <td class="p-2 text-gray-300 text-xs">${escapeHtml(d.phraseRu)}</td>
+                <td class="p-2 text-[#e5e5e5] text-xs">${escapeHtml(d.word)}</td>
+                <td class="p-2 text-gray-300 text-xs">${escapeHtml(d.translation)}</td>
             </tr>
         `).join('');
 
         modal.innerHTML = `
-            <div class="bg-[#1a1a2e] rounded-2xl max-w-3xl w-full p-5 border border-[#2a2a4a] shadow-2xl">
+            <div class="bg-[#1a1a1a] rounded-2xl max-w-3xl w-full p-5 border border-[#303030] shadow-2xl">
                 <div class="flex justify-between items-center mb-3">
                     <h3 class="text-lg font-bold text-yellow-400">⚠️ Найдены дубли (${duplicates.length})</h3>
-                    <button id="dupCancelBtn" class="text-gray-400 hover:text-white text-2xl leading-none">&times;</button>
+                    <button id="dupCancelBtn" aria-label="Cancel duplicate selection" class="text-gray-400 hover:text-white text-2xl leading-none">&times;</button>
                 </div>
                 <p class="text-xs text-gray-400 mb-3">Эти слова уже есть в словаре. Выберите: добавить повторно или отклонить.</p>
-                <div class="overflow-x-auto max-h-80 overflow-y-auto rounded-lg border border-[#2a2a4a]">
+                <div class="overflow-x-auto max-h-80 overflow-y-auto rounded-lg border border-[#303030]">
                     <table class="w-full text-xs">
-                        <thead class="bg-[#0f0f1a] sticky top-0">
+                        <thead class="bg-[#111111] sticky top-0">
                             <tr>
                                 <th class="p-2 text-left text-gray-400">#</th>
                                 <th class="p-2 text-left text-gray-400">Решение</th>
@@ -2269,7 +1866,7 @@ function showDuplicatesTable(duplicates) {
                 <div class="flex gap-2 mt-4">
                     <button id="dupAllAddBtn" class="flex-1 bg-green-600 hover:bg-green-700 text-white font-bold py-2 rounded-lg text-sm">➕ Добавить все</button>
                     <button id="dupAllRejectBtn" class="flex-1 bg-red-600 hover:bg-red-700 text-white font-bold py-2 rounded-lg text-sm">🚫 Отклонить все</button>
-                    <button id="dupApplyBtn" class="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 rounded-lg text-sm">✅ Применить</button>
+                    <button id="dupApplyBtn" class="flex-1 bg-[#222222] hover:bg-[#393939] text-white font-bold py-2 rounded-lg text-sm">✅ Применить</button>
                 </div>
             </div>
         `;
@@ -2306,45 +1903,6 @@ function showDuplicatesTable(duplicates) {
 }
 
 // ===== TOAST =====
-function showToast(message, type = 'success') {
-    const old = document.getElementById('appToast');
-    if (old) old.remove();
-
-    const colors = {
-        success: 'bg-green-500 text-black',
-        error: 'bg-red-500 text-white',
-        info: 'bg-white text-black',
-        warning: 'bg-yellow-500 text-black'
-    };
-    const icons = {
-        success: '✅',
-        error: '❌',
-        info: 'ℹ️',
-        warning: '⚠️'
-    };
-
-    const toast = document.createElement('div');
-    toast.id = 'appToast';
-    toast.className = `fixed top-4 right-4 z-[9999] ${colors[type] || colors.success} font-bold px-5 py-3 rounded-xl shadow-2xl flex items-center gap-2 whitespace-nowrap`;
-    toast.style.transform = 'translateX(120%)';
-    toast.style.opacity = '0';
-    toast.style.transition = 'transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.35s ease';
-    toast.innerHTML = `<span>${icons[type] || '✅'}</span><span>${message}</span>`;
-    document.body.appendChild(toast);
-
-    requestAnimationFrame(() => {
-        toast.style.transform = 'translateX(0)';
-        toast.style.opacity = '1';
-    });
-
-    setTimeout(() => {
-        toast.style.transition = 'transform 0.4s cubic-bezier(0.6, 0, 1, 1), opacity 0.4s ease';
-        toast.style.transform = 'translateX(-150%)';
-        toast.style.opacity = '0';
-        setTimeout(() => toast.remove(), 450);
-    }, 8000);
-}
-
 // ==================== 🔍 DUPLICATE ANALYZER ====================
 function normalizeWord(str) {
     if (!str) return '';
@@ -2491,7 +2049,7 @@ function renderAnalyzerResult(exact, near) {
                     <div class="text-xs text-red-400 mb-2">Group #${gi + 1} — Word: "${esc(group.word)}"</div>
                     <div class="overflow-x-auto">
                         <table class="w-full text-xs">
-                            <thead class="bg-[#0f0f1a]">
+                            <thead class="bg-[#111111]">
                                 <tr>
                                     <th class="p-2 text-left text-gray-400">☑</th>
                                     <th class="p-2 text-left text-gray-400">Word</th>
@@ -2502,10 +2060,10 @@ function renderAnalyzerResult(exact, near) {
                             </thead>
                             <tbody>
                                 ${group.items.map(item => `
-                                    <tr class="border-b border-[#2a2a4a]/50 hover:bg-[#0f0f1a]">
+                                    <tr class="border-b border-[#303030]/50 hover:bg-[#111111]">
                                         <td class="p-2"><input type="checkbox" class="dup-checkbox w-4 h-4 accent-red-500" data-id="${item.id}" data-type="${group.type || 'word'}"></td>
-                                        <td class="p-2 text-indigo-300">${esc(item.word || item.english || '—')}</td>
-                                        <td class="p-2 text-green-300">${esc(item.translation || item.russian || '—')}</td>
+                                        <td class="p-2 text-[#e5e5e5]">${esc(item.word || item.english || '—')}</td>
+                                        <td class="p-2 text-gray-300">${esc(item.translation || item.russian || '—')}</td>
                                         <td class="p-2 text-gray-400 text-[11px]">${esc(item.dictionaryName || 'Phrases')}</td>
                                         <td class="p-2 text-gray-500 text-[11px]">${esc(item.createdAt || '—')}</td>
                                     </tr>
@@ -2535,10 +2093,10 @@ function renderAnalyzerResult(exact, near) {
                         <table class="w-full text-xs">
                             <tbody>
                                 ${group.items.map(item => `
-                                    <tr class="border-b border-[#2a2a4a]/50 hover:bg-[#0f0f1a]">
+                                    <tr class="border-b border-[#303030]/50 hover:bg-[#111111]">
                                         <td class="p-2"><input type="checkbox" class="dup-checkbox w-4 h-4 accent-yellow-500" data-id="${item.id}" data-type="${group.type || 'word'}"></td>
-                                        <td class="p-2 text-indigo-300">${esc(item.word || item.english || '—')}</td>
-                                        <td class="p-2 text-green-300">${esc(item.translation || item.russian || '—')}</td>
+                                        <td class="p-2 text-[#e5e5e5]">${esc(item.word || item.english || '—')}</td>
+                                        <td class="p-2 text-gray-300">${esc(item.translation || item.russian || '—')}</td>
                                         <td class="p-2 text-gray-400 text-[11px]">${esc(item.dictionaryName || 'Phrases')}</td>
                                         <td class="p-2 text-gray-500 text-[11px]">${esc(item.createdAt || '—')}</td>
                                     </tr>
@@ -2553,7 +2111,7 @@ function renderAnalyzerResult(exact, near) {
     }
 
     html += `
-        <div class="flex gap-2 mt-6 pt-4 border-t border-[#2a2a4a]">
+        <div class="flex gap-2 mt-6 pt-4 border-t border-[#303030]">
             <button id="deleteSelectedBtn" class="flex-1 bg-red-600 hover:bg-red-700 text-white font-bold py-3 rounded-xl transition shadow-lg shadow-red-500/20">
                 🗑 Delete Selected
             </button>
@@ -2604,8 +2162,14 @@ function closeAnalyzerModal() {
 function updateViewModeButtons() {
     const hBtn = document.getElementById('viewModeHorizontal');
     const vBtn = document.getElementById('viewModeVertical');
-    if (hBtn) hBtn.classList.toggle('view-mode-active', todayViewMode === 'horizontal');
-    if (vBtn) vBtn.classList.toggle('view-mode-active', todayViewMode === 'vertical');
+    if (hBtn) {
+        hBtn.classList.toggle('view-mode-active', todayViewMode === 'horizontal');
+        hBtn.setAttribute('aria-pressed', String(todayViewMode === 'horizontal'));
+    }
+    if (vBtn) {
+        vBtn.classList.toggle('view-mode-active', todayViewMode === 'vertical');
+        vBtn.setAttribute('aria-pressed', String(todayViewMode === 'vertical'));
+    }
 }
 
 function setTodayViewMode(mode) {
@@ -2668,42 +2232,5 @@ navBtns.forEach(btn => {
     btn.addEventListener('click', () => showScreen(btn.dataset.nav));
 });
 
-
-// ===== СТАТИСТИКА ФРАЗ ПО КАТЕГОРИЯМ (ТЕГАМ) =====
-function renderPhrasesCategoryStats() {
-    const container = document.getElementById('phrasesCategoryStats');
-    if (!container) return;
-
-    // Берем все фразы из кэша (он заполняется в loadAnalytics)
-    const phrases = allPhrasesCache || [];
-
-    const categories = {
-        'everyday': { label: '💬 Everyday English', count: 0, color: 'text-green-400' },
-        'university': { label: '🎓 University', count: 0, color: 'text-blue-400' },
-        'discussion': { label: '🗣️ Discussions', count: 0, color: 'text-yellow-400' },
-        'it': { label: '💻 IT & Programming', count: 0, color: 'text-indigo-400' },
-        'ai-cyber': { label: '🤖 AI & Cyber', count: 0, color: 'text-red-400' },
-        'academic': { label: '📚 Academic', count: 0, color: 'text-purple-400' }
-    };
-
-    // Считаем фразы по тегам
-    phrases.forEach(p => {
-        if (p.sources && p.sources.length > 0) {
-            p.sources.forEach(src => {
-                if (categories[src]) categories[src].count++;
-            });
-        }
-    });
-
-    // Сортируем от большего к меньшему
-    const sorted = Object.entries(categories).sort((a, b) => b[1].count - a[1].count);
-
-    container.innerHTML = sorted.map(([key, data]) => `
-        <div class="bg-[#0f0f0f] border border-[#222222] rounded-lg p-3 flex flex-col items-center justify-center text-center">
-            <div class="text-xl font-bold ${data.color}">${data.count}</div>
-            <div class="text-[11px] text-gray-400 mt-1 leading-tight">${data.label}</div>
-        </div>
-    `).join('');
-}
 
 showScreen('create');
