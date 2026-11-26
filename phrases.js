@@ -1,9 +1,10 @@
+import { approveReviewDate, postponeReviewGroup, runReviewAction } from './review-scheduler.js';
 import { getPreferences } from './preferences.js';
 import { loadPanel, showToast } from './ui.js';
 // phrases.js — модуль фраз для v3.0
 import {
     createPhrases, getTodayPhrases,
-    getAllPhrases, updatePhrase, deletePhrase, postponePhrase
+    getAllPhrases, updatePhrase, deletePhrase
 } from './db.js';
 // 🚀 v3.1: прямых обращений к Firestore здесь больше нет — всё через db.js (кэш + обновление кэша при записи)
 
@@ -207,7 +208,10 @@ if (savePhraseBtn) {
         try {
             const dateVal = document.getElementById('createPhraseDate').value;
             // Передаём массив с одним выбранным тегом
-            const res = await createPhrases(text, interval, [selectedPhraseSource], [], dateVal);
+            const res = await runReviewAction(() => createPhrases(text, interval, [selectedPhraseSource], [], dateVal, {
+                approveReviewDate: (date, records, persist) => approveReviewDate('phrases', date, records, persist)
+            }));
+            if (res === null) return;
             
             let msg = `Created ${res.created} phrase(s)`;
             if (res.skipped > 0) msg += ` (${res.skipped} skipped — invalid or duplicate)`;
@@ -482,45 +486,31 @@ async function loadTodayPhrases() {
         });
     });
 
-    // ОТЛОЖИТЬ на N дней (в блоке)
-    container.querySelectorAll('.phrase-interval-btn').forEach(btn => {
-        btn.addEventListener('click', async function() {
-            const days = parseInt(this.dataset.interval);
-            const date = this.dataset.date;
-            const listEl = container.querySelector(`[data-date-list="${date}"]`);
-            const ids = Array.from(listEl.querySelectorAll('.phrase-cb')).map(cb => cb.dataset.id);
-            const promises = [];
-            ids.forEach(id => promises.push(
-                import('./db.js').then(({ postponePhrase }) => postponePhrase(id, days))
-            ));
-            await Promise.all(promises);
-            showToast(`Postponed ${ids.length} phrase(s) by ${days} day(s) → ${formatFutureDate(days)}`, 'success');
-            loadTodayPhrases();
-        });
-    });
-
-    // КАСТОМНЫЙ ИНТЕРВАЛ (в блоке)
-    container.querySelectorAll('.phrase-custom-btn').forEach(btn => {
-        btn.addEventListener('click', async function() {
-            const date = this.dataset.date;
-            const input = container.querySelector(`.phrase-custom-interval-${date.replace(/\./g, '')}`);
-            const days = parseInt(input.value);
-            if (!days || days < 1) { alert('⚠️ Введите число > 0'); return; }
-            if (days > 365) { alert('⚠️ Максимум 365 дней'); return; }
-            const listEl = container.querySelector(`[data-date-list="${date}"]`);
-            const ids = Array.from(listEl.querySelectorAll('.phrase-cb')).map(cb => cb.dataset.id);
-            const promises = [];
-            ids.forEach(id => promises.push(
-                import('./db.js').then(({ postponePhrase }) => postponePhrase(id, days))
-            ));
-            await Promise.all(promises);
-            showToast(`Postponed ${ids.length} phrase(s) by ${days} day(s) → ${formatFutureDate(days)}`, 'success');
-            loadTodayPhrases();
+    container.querySelectorAll('.phrase-interval-btn, .phrase-custom-btn').forEach(button => {
+        button.addEventListener('click', async () => {
+            const date = button.dataset.date;
+            const input = button.classList.contains('phrase-custom-btn')
+                ? container.querySelector(`.phrase-custom-interval-${date.replace(/\./g, '')}`) : null;
+            const days = parseInt(input ? input.value : button.dataset.interval, 10);
+            if (!days || days < 1 || days > 365) {
+                showToast('Enter an interval from 1 to 365 days.', 'warning');
+                input?.focus();
+                return;
+            }
+            const records = grouped[date];
+            try {
+                const result = await postponeReviewGroup('phrases', records, days);
+                if (!result) return;
+                const complete = result.changed === records.length;
+                showToast(`Postponed ${result.changed} of ${records.length} phrases to ${result.dateLabel}.`, complete ? 'success' : 'warning');
+                loadTodayPhrases();
+            } catch (error) {
+                showToast(error.message, 'error');
+            }
         });
     });
 }
 
-// ===== ГЛИЧ-АНИМАЦИЯ ДЛЯ РЕЖИМА TO STUDY =====
 function showStudyModal(phrasesList, dateKey) {
     if (!phrasesList || phrasesList.length === 0) {
         showToast('No phrases to study', 'warning');
@@ -742,14 +732,7 @@ async function copyToClipboard(text) {
 }
 
 // ===== TOAST для слов (единый стиль) =====
-function formatFutureDate(days) {
-    const d = new Date();
-    d.setDate(d.getDate() + days);
-    const day = String(d.getDate()).padStart(2, '0');
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const year = d.getFullYear();
-    return `${day}.${month}.${year}`;
-}
+
 
 // ===== LIBRARY: ФРАЗЫ =====
 // ===== LIBRARY: ФРАЗЫ (как словари — по датам) =====

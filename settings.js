@@ -1,15 +1,14 @@
 import { getPreferences, savePreferences, resetPreferences } from './preferences.js';
 import { englishVoices, speechAvailable, speakPhrase } from './phrases.js';
 
-export const APP_VERSION = '3.8.5';
+export const APP_VERSION = '3.9';
 
 const release = {
-    date: '2026-11-23',
-    title: 'Settings & Personalization',
+    date: '2026-11-26',
+    title: 'Smart Review Scheduler',
     changes: [
-        'Choose an English voice, set the pronunciation speed and hear a preview.',
-        'Set a vocabulary session size and translation direction. Choose a text size for the app.',
-        'Continues the Monochrome Dark redesign with its responsive layout, word pronunciation and updated analytics.'
+        'Vocabulary and phrase tables each have their own recommended daily capacity.',
+        'When a date is over capacity, see the scheduled tables and choose the next available date or keep your original choice.'
     ]
 };
 

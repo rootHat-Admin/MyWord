@@ -1,3 +1,4 @@
+import { approveReviewDate, postponeReviewGroup, runReviewAction } from './review-scheduler.js';
 import './settings.js';
 import { getPreferences } from './preferences.js';
 import { buildAnalytics, renderDashboard, buildReport } from './analytics-extra.js';
@@ -5,7 +6,7 @@ import { loadPanel, showToast } from './ui.js';
 import { speakPhrase } from './phrases.js';
 // app.js - ПОЛНОСТЬЮ ОБНОВЛЁННЫЙ ФАЙЛ С РЕЖИМОМ ОБУЧЕНИЯ + FORECAST
 import { 
-    createDictionary, getTodayCards, deleteCardForever, postponeCard, 
+    createDictionary, getTodayCards, deleteCardForever,
     getAllDictionaries, updateCard, deleteCard, formatDate,
     markCardLearned, getAllCards, getAllPhrases, deleteDocsBatch,
     parseCardText,
@@ -93,14 +94,7 @@ async function copyToClipboard(text) {
     }
 }
 
-function formatFutureDate(days) {
-    const d = new Date();
-    d.setDate(d.getDate() + days);
-    const day = String(d.getDate()).padStart(2, '0');
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const year = d.getFullYear();
-    return `${day}.${month}.${year}`;
-}
+
 
 // ===== ФУНКЦИЯ: ОТМЕТИТЬ КАК ВЫУЧЕННОЕ =====
 async function markCardAsLearned(cardId) {
@@ -1121,54 +1115,33 @@ async function loadToday() {
         });
     });
     
-    document.querySelectorAll('.dict-interval-btn').forEach(btn => {
-        btn.addEventListener('click', function(e) {
-            e.preventDefault();
-            const interval = parseInt(this.dataset.interval);
-            const dictBlock = this.closest('.bg-\\[\\#1a1a1a\\].rounded-2xl');
-            const promises = [];
-            const count = dictBlock.querySelectorAll('.word-checkbox').length;
-            dictBlock.querySelectorAll('.word-checkbox').forEach(cb => {
-                promises.push(postponeCard(cb.dataset.id, interval));
-            });
-            Promise.all(promises).then(() => {
-                showToast(`Postponed ${count} word(s) by ${interval} day(s) → ${formatFutureDate(interval)}`, 'success');
-                loadToday();
-            });
+    document.querySelectorAll('.dict-interval-btn, .dict-custom-btn').forEach(button => {
+        button.addEventListener('click', async event => {
+            event.preventDefault();
+            const dictBlock = button.closest('[data-dict-name]');
+            const input = button.classList.contains('dict-custom-btn') ? dictBlock.querySelector('input[type="number"]') : null;
+            const days = parseInt(input ? input.value : button.dataset.interval, 10);
+            if (!days || days < 1 || days > 365) {
+                showToast('Enter an interval from 1 to 365 days.', 'warning');
+                input?.focus();
+                return;
+            }
+            const ids = new Set([...dictBlock.querySelectorAll('.word-checkbox')].map(box => box.dataset.id));
+            await postponeVocabulary(cards.filter(card => ids.has(card.id)), days);
         });
     });
-    
-    document.querySelectorAll('.dict-custom-btn').forEach(btn => {
-        btn.addEventListener('click', function(e) {
-            e.preventDefault();
-            const dictName = this.dataset.dict;
-            const inputId = `custom-interval-dict-${dictName.replace(/\s/g, '')}`;
-            const input = document.getElementById(inputId);
-            const interval = parseInt(input.value);
-            
-            if (!interval || interval < 1) {
-                alert('⚠️ Enter a number > 0');
-                input.focus();
-                return;
-            }
-            if (interval > 365) {
-                alert('⚠️ Maximum 365 days');
-                return;
-            }
-            
-            const dictBlock = this.closest('.bg-\\[\\#1a1a1a\\].rounded-2xl');
-            const promises = [];
-            dictBlock.querySelectorAll('.word-checkbox').forEach(cb => {
-                promises.push(postponeCard(cb.dataset.id, interval));
-            });
+}
 
-            Promise.all(promises).then(() => {
-                const count = dictBlock.querySelectorAll('.word-checkbox').length;
-                showToast(`Postponed ${count} word(s) by ${interval} day(s) → ${formatFutureDate(interval)}`, 'success');
-                loadToday();
-            });
-        });
-    });
+async function postponeVocabulary(records, days) {
+    try {
+        const result = await postponeReviewGroup('cards', records, days);
+        if (!result) return;
+        const complete = result.changed === records.length;
+        showToast(`Postponed ${result.changed} of ${records.length} words to ${result.dateLabel}.`, complete ? 'success' : 'warning');
+        loadToday();
+    } catch (error) {
+        showToast(error.message, 'error');
+    }
 }
 
 // ===== LOAD LIBRARY =====
@@ -1787,7 +1760,10 @@ document.getElementById('saveDictBtn').addEventListener('click', async function(
         const originalText = btn.textContent;
         btn.textContent = '⏳ Saving...';
         try {
-            const res = await createDictionary(name, finalText, interval, sources, links, createDate);
+            const res = await runReviewAction(() => createDictionary(name, finalText, interval, sources, links, createDate, {
+                approveReviewDate: (date, records, persist) => approveReviewDate('cards', date, records, persist)
+            }));
+            if (res === null) return;
             const count = (typeof res === 'number') ? res : res.created;
             let msg = `✅ ${count} добавлено в «${name}»`;
             if (typeof res === 'object' && res.skipped > 0) msg += `, ${res.skipped} дублей пропущено`;

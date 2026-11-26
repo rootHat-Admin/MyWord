@@ -233,3 +233,64 @@ html[data-font-size="large"] { font-size: 112.5%; }
     .main-nav { width: 100%; flex-wrap: wrap; }
     .nav-btn { flex: 1 0 auto; padding-inline: .35rem; }
 }
+
+.review-limit-dialog {
+    box-sizing: border-box;
+    width: min(36rem, calc(100% - 2rem));
+    max-height: calc(100dvh - 2rem);
+    margin: auto;
+    padding: clamp(1rem, 4vw, 1.65rem);
+    overflow: auto;
+    color: var(--ink);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-top: 3px solid var(--warning);
+    border-radius: var(--radius);
+}
+.review-limit-dialog::backdrop { background: #000b; }
+.review-limit-dialog h2 { font-size: 1.35rem; font-weight: 700; }
+.review-limit-dialog h3 { font-weight: 650; }
+.review-limit-dialog p, .review-limit-dialog dt { color: var(--secondary); font-size: .875rem; }
+.review-limit-dialog p { margin-block: .45rem .85rem; }
+.review-limit-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; margin-block: 1rem; }
+.review-limit-metrics dd { font-weight: 650; overflow-wrap: anywhere; }
+.review-limit-dialog ul { list-style: disc; padding-inline-start: 1.25rem; margin-block: .45rem .85rem; overflow-wrap: anywhere; }
+.review-limit-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.review-limit-actions button { min-height: 2.75rem; border-radius: .5rem; padding: .45rem .8rem; font-size: .875rem; }
+
+.review-recommendations { width: min(47rem, calc(100% - 2rem)); border-top-color: var(--line); }
+.review-date-grid { display: grid; gap: .55rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
+.review-date-card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    column-gap: .55rem;
+    row-gap: .25rem;
+    padding: .7rem;
+    border: 1px solid var(--line);
+    border-radius: .5rem;
+    background: var(--surface);
+    cursor: pointer;
+}
+.review-date-card > input { margin-top: .22rem; accent-color: white; }
+.review-date-card > strong { font-size: .9rem; }
+.review-date-card > span { grid-column: 2; color: var(--secondary); font-size: .8125rem; }
+.review-date-card:hover { background: var(--raised); }
+.review-date-card:has(input:checked) { border-color: var(--ink); background: var(--raised); }
+.review-date-card:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
+.review-capacity-indicator { display: flex; gap: .25rem; margin-top: .2rem; }
+.review-capacity-indicator > span { width: 1.2rem; height: .23rem; border-radius: 1rem; background: var(--success); }
+.review-capacity-indicator > .occupied { background: var(--muted); }
+.review-recommendations fieldset:disabled .review-date-card { cursor: default; }
+.review-selection-summary {
+    margin-block: .8rem;
+    padding: .65rem .8rem;
+    border: 1px solid var(--line);
+    border-radius: .5rem;
+    font-size: .875rem;
+}
+.review-selection-summary dl { margin: 0; }
+.review-limit-dialog [data-review-status]:empty { display: none; }
+.review-limit-dialog [data-review-status][data-tone="warning"] { color: var(--warning); }
+.review-limit-dialog [data-review-status][data-tone="error"] { color: var(--error); }
+.review-limit-actions button:disabled { opacity: .55; cursor: not-allowed; }

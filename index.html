@@ -388,6 +388,60 @@ I need to book a table — Мне нужно забронировать стол
     </div>
 </div>
 
+<dialog id="reviewLimitDialog" class="review-limit-dialog" aria-labelledby="reviewLimitTitle" aria-describedby="reviewLimitExplanation">
+    <form method="dialog">
+        <h2 id="reviewLimitTitle">Review limit reached</h2>
+        <p id="reviewLimitExplanation" data-review-explanation></p>
+        <dl class="review-limit-metrics">
+            <div><dt>Requested review date</dt><dd data-review-date></dd></div>
+            <div><dt>Category</dt><dd data-review-category></dd></div>
+            <div><dt>Current vocabulary workload</dt><dd data-review-count="cards"></dd></div>
+            <div><dt>Current phrase workload</dt><dd data-review-count="phrases"></dd></div>
+            <div><dt>Projected workload</dt><dd data-review-projected></dd></div>
+        </dl>
+        <h3>Tables already scheduled in this category</h3>
+        <ul data-review-tables></ul>
+        <div class="review-limit-actions">
+            <button class="btn-ghost" value="cancel" autofocus>Cancel</button>
+            <button class="btn-ghost" value="override">Add anyway</button>
+            <button class="btn-primary" value="recommendations">Show recommended dates</button>
+        </div>
+    </form>
+</dialog>
+
+<dialog id="reviewRecommendationsDialog" class="review-limit-dialog review-recommendations" aria-labelledby="reviewRecommendationsTitle">
+    <h2 id="reviewRecommendationsTitle">Recommended review dates</h2>
+    <p data-recommendations-intro></p>
+    <p data-review-status role="status"></p>
+    <fieldset data-review-options>
+        <legend class="sr-only">Choose a review date</legend>
+        <div class="review-date-grid" data-review-date-grid></div>
+    </fieldset>
+    <div class="review-selection-summary" data-review-summary aria-live="polite"></div>
+    <div class="review-limit-actions">
+        <button type="button" class="btn-ghost" data-recommendation-cancel>Cancel</button>
+        <button type="button" class="btn-ghost" data-recommendation-override>Add anyway</button>
+        <button type="button" class="btn-ghost" data-recommendation-refresh hidden>Refresh dates</button>
+        <button type="button" class="btn-primary" data-recommendation-schedule disabled>Schedule review</button>
+    </div>
+</dialog>
+
+<dialog id="reviewOverrideDialog" class="review-limit-dialog" aria-labelledby="reviewOverrideTitle" aria-describedby="reviewOverrideExplanation">
+    <h2 id="reviewOverrideTitle">Are you sure?</h2>
+    <p id="reviewOverrideExplanation">The originally requested date will exceed the recommended daily limit.</p>
+    <dl class="review-limit-metrics">
+        <div><dt>Originally requested date</dt><dd data-override-date></dd></div>
+        <div><dt>Category</dt><dd data-override-category></dd></div>
+        <div><dt>Current workload</dt><dd data-override-current></dd></div>
+        <div><dt>Projected workload</dt><dd data-override-projected></dd></div>
+    </dl>
+    <p data-review-status role="status"></p>
+    <div class="review-limit-actions">
+        <button type="button" class="btn-ghost" data-override-no autofocus>No</button>
+        <button type="button" class="btn-primary" data-override-yes>Yes, add anyway</button>
+    </div>
+</dialog>
+
 <script type="importmap">
 {
     "imports": {

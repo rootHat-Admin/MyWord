@@ -6,7 +6,7 @@
 //  4) Любая запись (add/update/delete) сразу патчит кэш — повторное чтение не нужно
 import { initializeApp } from 'firebase/app';
 import {
-    getFirestore, collection, query, where, getDocs, getCountFromServer,
+    getFirestore, collection, query, where, getDocs, getDocsFromServer, getCountFromServer,
     updateDoc, deleteDoc, doc, writeBatch
 } from 'firebase/firestore';
 
@@ -190,6 +190,27 @@ if (typeof window !== 'undefined') {
     window.refreshMyWordData = forceRefresh;
 }
 
+// Capacity decisions use a fresh, bounded schedule snapshot. Normal view caches are untouched.
+export async function readReviewSchedule(start, endExclusive) {
+    async function read(name) {
+        const snap = await getDocsFromServer(query(
+            collection(db, name),
+            where('nextReviewDate', '>=', start),
+            where('nextReviewDate', '<', endExclusive)
+        ));
+        return snap.docs.map(record => normalizeDoc(record.id, record.data()));
+    }
+    const [cards, phrases] = await Promise.all([read('cards'), read('phrases')]);
+    return { cards, phrases };
+}
+
+export function reviewDateAfter(days, base = new Date()) {
+    const date = new Date(base);
+    date.setDate(date.getDate() + days);
+    date.setHours(0, 0, 0, 0);
+    return date;
+}
+
 // ===== ДАТА =====
 export function formatDate(date) {
     const d = new Date(date);
@@ -262,7 +283,7 @@ export function parseCardText(rawText) {
 }
 
 export async function createDictionary(name, rawText, intervalDays, sources, links, customDate, options = {}) {
-    const { skipDuplicates = true } = options;
+    const { skipDuplicates = true, approveReviewDate } = options;
 
     const { valid, invalid } = parseCardText(rawText);
     if (invalid.length > 0) {
@@ -288,9 +309,7 @@ export async function createDictionary(name, rawText, intervalDays, sources, lin
             baseDate = new Date(`${parts[0]}-${parts[1]}-${parts[2]}T00:00:00`);
         }
     }
-    const nextDate = new Date(baseDate);
-    nextDate.setDate(nextDate.getDate() + intervalDays);
-    nextDate.setHours(0, 0, 0, 0);
+    const nextDate = reviewDateAfter(intervalDays, baseDate);
 
     const cards = [];
     const skipped = [];
@@ -327,13 +346,20 @@ export async function createDictionary(name, rawText, intervalDays, sources, lin
         return { created: 0, skipped: skipped.length, invalid: 0, skippedItems: skipped };
     }
 
-    const batch = writeBatch(db);
-    const refs = cards.map(card => {
-        const ref = doc(collection(db, 'cards'));
-        batch.set(ref, card);
-        return ref;
-    });
-    await batch.commit();
+    const refs = cards.map(() => doc(collection(db, 'cards')));
+    const persist = async date => {
+        const batch = writeBatch(db);
+        cards.forEach((record, i) => {
+            record.nextReviewDate = date;
+            batch.set(refs[i], record);
+        });
+        await batch.commit();
+    };
+    if (approveReviewDate) {
+        if (!await approveReviewDate(nextDate, cards, persist)) return null;
+    } else {
+        await persist(nextDate);
+    }
 
     appendToEntry('cards', cards.map((c, i) => normalizeDoc(refs[i].id, c)));
     dropEntry(DUE_KEY);
@@ -386,10 +412,8 @@ export async function deleteCardForever(cardId) {
     removeFromEntries(['cards', DUE_KEY], [cardId]);
 }
 
-export async function postponeCard(cardId, currentIntervalDays) {
-    const newDate = new Date();
-    newDate.setDate(newDate.getDate() + currentIntervalDays);
-    newDate.setHours(0, 0, 0, 0);
+export async function postponeCard(cardId, currentIntervalDays, approvedDate) {
+    const newDate = approvedDate ?? reviewDateAfter(currentIntervalDays);
     await updateDoc(doc(db, 'cards', cardId), { nextReviewDate: newDate });
     // ✍️ Кэш: новая дата в полном списке; из списка «на сегодня» карточка уходит
     patchEntries(['cards'], cardId, { nextReviewDate: newDate });
@@ -474,7 +498,7 @@ export async function getTodayPhrasesCount() {
     }
 }
 
-export async function createPhrases(rawText, intervalDays, sources, links, customDate) {
+export async function createPhrases(rawText, intervalDays, sources, links, customDate, { approveReviewDate } = {}) {
     // 🚀 v3.7: дневной лимит в 3 фразы убран — создаём все валидные строки без ограничения
 
     // 🔍 Проверяем дубли — из кэша
@@ -497,9 +521,7 @@ export async function createPhrases(rawText, intervalDays, sources, links, custo
         }
     }
 
-    const nextDate = new Date(baseDate);
-    nextDate.setDate(nextDate.getDate() + intervalDays);
-    nextDate.setHours(0, 0, 0, 0);
+    const nextDate = reviewDateAfter(intervalDays, baseDate);
 
     for (let line of lines) {
         const parts = line.includes('—') ? line.split('—').map(p => p.trim()) : line.split('-').map(p => p.trim());
@@ -524,13 +546,20 @@ export async function createPhrases(rawText, intervalDays, sources, links, custo
     }
 
     if (phrases.length > 0) {
-        const batch = writeBatch(db);
-        const refs = phrases.map(phrase => {
-            const ref = doc(collection(db, 'phrases'));
-            batch.set(ref, phrase);
-            return ref;
-        });
-        await batch.commit();
+        const refs = phrases.map(() => doc(collection(db, 'phrases')));
+        const persist = async date => {
+            const batch = writeBatch(db);
+            phrases.forEach((record, i) => {
+                record.nextReviewDate = date;
+                batch.set(refs[i], record);
+            });
+            await batch.commit();
+        };
+        if (approveReviewDate) {
+            if (!await approveReviewDate(nextDate, phrases, persist)) return null;
+        } else {
+            await persist(nextDate);
+        }
         // ✍️ Обновляем кэш вручную
         appendToEntry('phrases', phrases.map((p, i) => normalizeDoc(refs[i].id, p)));
     }
@@ -567,10 +596,8 @@ export async function markPhraseAsLearned(phraseId) {
     await deletePhrase(phraseId);
 }
 
-export async function postponePhrase(phraseId, days) {
-    const newDate = new Date();
-    newDate.setDate(newDate.getDate() + days);
-    newDate.setHours(0, 0, 0, 0);
+export async function postponePhrase(phraseId, days, approvedDate) {
+    const newDate = approvedDate ?? reviewDateAfter(days);
     await updateDoc(doc(db, 'phrases', phraseId), { nextReviewDate: newDate });
     patchEntries(['phrases'], phraseId, { nextReviewDate: newDate });
 }
