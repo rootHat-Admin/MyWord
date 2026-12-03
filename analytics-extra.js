@@ -1,3 +1,5 @@
+import { escapeHtml } from './security-render.js';
+
 const DAY = 86400000;
 const formatDate = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 const shortDate = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -104,7 +106,6 @@ export function buildAnalytics(cards, phrases, filter, now = new Date()) {
 }
 
 const element = id => document.getElementById(id);
-const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const percent = (part, total) => total ? Math.round(part / total * 100) : 0;
 const averageLabel = value => value === null ? 'Unavailable' : value.toFixed(2);
 const completionLabel = (part, total) => total ? `${part} / ${total} · ${percent(part, total)}%` : 'No vocabulary';

@@ -1,16 +1,19 @@
-import { approveReviewDate, postponeReviewGroup, runReviewAction } from './review-scheduler.js';
+import { dataMessage, DataConflict } from './data-sync.js';
+import { onLearningRevoked } from './learning-session.js';
+import { runImport } from './import-ui.js';
+import { escapeHtml, escapeHtml as esc, safeLearningUrl } from './security-render.js';
+import { groupReviewMembers, reviewGroupState, ReviewConflict } from './review-groups.js';
+import { appendReviewMetadata } from './review-meta.js';
+import { postponeReviewGroup } from './review-scheduler.js';
 import './settings.js';
 import { getPreferences } from './preferences.js';
 import { buildAnalytics, renderDashboard, buildReport } from './analytics-extra.js';
-import { loadPanel, showToast } from './ui.js';
-import { speakPhrase } from './phrases.js';
+import { lazyLibraryGroup, loadPanel, runDataAction, showToast } from './ui.js';
+import { loadLibraryPhrases, loadTodayPhrases, speakPhrase } from './phrases.js';
 // app.js - ПОЛНОСТЬЮ ОБНОВЛЁННЫЙ ФАЙЛ С РЕЖИМОМ ОБУЧЕНИЯ + FORECAST
-import { 
-    createDictionary, getTodayCards, deleteCardForever,
-    getAllDictionaries, updateCard, deleteCard, formatDate,
-    markCardLearned, getAllCards, getAllPhrases, deleteDocsBatch,
-    parseCardText,
-    updateCardsBatch
+import {
+    completeCards, deleteDocsBatch, dueRecords, formatDate,
+    getAllCards, getAllPhrases, onDataChanged, readLearningCollection, updateCardsBatch
 } from './db.js';
 // DOM элементы
 const screens = {
@@ -23,6 +26,11 @@ const screens = {
 const navBtns = document.querySelectorAll('[data-nav]');
 
 // Переключение экранов
+function whenReady(action) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', action, { once: true });
+    else action();
+}
+
 function showScreen(screenName) {
     Object.keys(screens).forEach(key => {
         screens[key].classList.add('hidden');
@@ -55,21 +63,6 @@ function showScreen(screenName) {
     if (screenName === 'analytics') loadAnalytics();
 }
 
-function escapeHtml(str) { 
-    if (!str) return '';
-    return String(str).replace(/[&<>]/g, function(m){
-        if(m==='&') return '&amp;'; 
-        if(m==='<') return '&lt;'; 
-        if(m==='>') return '&gt;'; 
-        return m;
-    }); 
-}
-
-function esc(str) {
-    if (!str) return '';
-    return String(str).replace(/[&<>"]/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
-}
-
 // ===== ФУНКЦИЯ КОПИРОВАНИЯ =====
 async function copyToClipboard(text) {
     try {
@@ -97,18 +90,6 @@ async function copyToClipboard(text) {
 
 
 // ===== ФУНКЦИЯ: ОТМЕТИТЬ КАК ВЫУЧЕННОЕ =====
-async function markCardAsLearned(cardId) {
-    try {
-        await markCardLearned(cardId);
-        console.log(`✅ Card ${cardId} marked as learned`);
-        return true;
-    } catch (error) {
-        console.error('❌ Error marking as learned:', error);
-        throw error;
-    }
-}
-
-// ===== МОДАЛЬНОЕ ОКНО =====
 function showTextModal(title, text, icon = '📖', pronunciation = '') {
     const oldModal = document.getElementById('textModal');
     if (oldModal) oldModal.remove();
@@ -119,7 +100,7 @@ function showTextModal(title, text, icon = '📖', pronunciation = '') {
     modal.innerHTML = `
         <div class="bg-[#1a1a1a] rounded-2xl max-w-md w-full p-6 shadow-2xl border border-[#303030]">
             <div class="flex justify-between items-center mb-4">
-                <h3 class="text-lg font-bold text-[#e5e5e5]">${icon} ${escapeHtml(title)}</h3>
+                <h3 class="text-lg font-bold text-[#e5e5e5]">${esc(icon)} ${escapeHtml(title)}</h3>
                 <button aria-label="Close dialog" class="close-modal text-gray-400 hover:text-gray-200 text-2xl leading-none transition">&times;</button>
             </div>
             <div class="bg-[#111111] rounded-xl p-5 border border-[#303030] max-h-96 overflow-y-auto">
@@ -148,6 +129,7 @@ function showTextModal(title, text, icon = '📖', pronunciation = '') {
 
 // ===== МОДАЛЬНОЕ ОКНО ДЛЯ ССЫЛОК =====
 function showLinksModal(links) {
+    links = links.map(safeLearningUrl).filter(Boolean);
     const oldModal = document.getElementById('linksPreviewModal');
     if (oldModal) oldModal.remove();
     
@@ -155,26 +137,38 @@ function showLinksModal(links) {
     modal.id = 'linksPreviewModal';
     modal.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 ';
     
-    let linksHtml = links.map((link, index) => `
-        <div class="flex items-center gap-3 p-3 bg-[#111111] rounded-lg border border-[#303030] hover:border-[#737373] transition">
-            <span class="text-[#e5e5e5] font-bold text-sm">#${index + 1}</span>
-            <a href="${escapeHtml(link)}" target="_blank" class="text-[#e5e5e5] hover:text-[#e5e5e5] text-sm truncate flex-1">${escapeHtml(link)}</a>
-            <button class="copy-link-btn text-gray-400 hover:text-white transition" data-link="${escapeHtml(link)}">📋</button>
-        </div>
-    `).join('');
-    
     modal.innerHTML = `
         <div class="bg-[#1a1a1a] rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-[#303030]">
             <div class="flex justify-between items-center mb-4">
                 <h3 class="text-lg font-bold text-[#e5e5e5]">🔗 Source Links (${links.length})</h3>
                 <button aria-label="Close dialog" class="close-modal text-gray-400 hover:text-gray-200 text-2xl leading-none transition">&times;</button>
             </div>
-            <div class="space-y-2 max-h-80 overflow-y-auto">
-                ${linksHtml}
-            </div>
+            <div class="space-y-2 max-h-80 overflow-y-auto" data-source-links></div>
             <button class="close-modal w-full mt-4 bg-[#303030] hover:bg-[#393939] text-gray-300 font-bold py-2 rounded-lg transition border border-[#393939]">Close</button>
         </div>
     `;
+    const list = modal.querySelector('[data-source-links]');
+    if (!links.length) list.textContent = 'No valid HTTP or HTTPS links.';
+    links.forEach((url, index) => {
+        const row = document.createElement('div');
+        row.className = 'flex items-center gap-3 p-3 bg-[#111111] rounded-lg border border-[#303030]';
+        const number = document.createElement('span');
+        number.textContent = `#${index + 1}`;
+        const link = document.createElement('a');
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.className = 'text-[#e5e5e5] text-sm truncate flex-1';
+        link.textContent = url;
+        const copy = document.createElement('button');
+        copy.type = 'button';
+        copy.className = 'copy-link-btn text-gray-400 hover:text-white';
+        copy.dataset.link = url;
+        copy.setAttribute('aria-label', 'Copy link');
+        copy.textContent = '📋';
+        row.append(number, link, copy);
+        list.append(row);
+    });
     document.body.appendChild(modal);
     
     modal.addEventListener('click', function(e) {
@@ -294,11 +288,13 @@ document.getElementById('addLinkBtn').addEventListener('click', function() {
 
 document.getElementById('saveLinksBtn').addEventListener('click', function() {
     const inputs = document.querySelectorAll('.link-input');
-    savedLinks = [];
-    inputs.forEach(inp => {
-        const val = inp.value.trim();
-        if (val) savedLinks.push(val);
-    });
+    const values = [...inputs].map(input => input.value.trim()).filter(Boolean);
+    const links = values.map(safeLearningUrl);
+    if (links.length > 20 || links.some(link => !link || link.length > 4096)) {
+        showToast('Use up to 20 HTTP or HTTPS links, each no longer than 4096 characters and without embedded credentials.', 'warning');
+        return;
+    }
+    savedLinks = links;
     document.getElementById('linksModal').classList.add('hidden');
     alert(`✅ Saved ${savedLinks.length} links`);
 });
@@ -339,7 +335,7 @@ My words / topics:
 Example of a correct line:
 I need to book a table for two — Мне нужно забронировать столик на двоих — book — бронировать`;
 
-document.addEventListener('DOMContentLoaded', () => {
+whenReady(() => {
     const copyPromptBtn = document.getElementById('copyPromptBtn');
     if (copyPromptBtn) {
         copyPromptBtn.addEventListener('click', async () => {
@@ -763,34 +759,32 @@ try {
 } catch (e) {}
 
 // ===== ЗАГРУЗКА "СЕГОДНЯ" =====
-async function loadToday() {
-    console.log('🔄 loadToday called');
+async function loadToday(force = false) {
     const container = document.getElementById('todayCardsContainer');
+    if (!container) return;
     const countSpan = document.getElementById('todayCount');
-    const cards = await loadPanel(container, 'due words', getTodayCards);
-    if (!cards) return;
+    if (document.getElementById('tabTodayWords').classList.contains('active')) countSpan.textContent = '—';
+    const all = await loadPanel(container, 'due words',
+        () => readLearningCollection('cards', { force }), () => loadToday(true));
+    if (!all) return;
+    const cards = dueRecords(all);
+    const members = groupReviewMembers('cards', all);
+    const tracking = new Map();
     if (document.getElementById('tabTodayWords').classList.contains('active')) countSpan.textContent = cards.length;
 
-    window.updateTodayCount = function(mode) {
-        if (mode === 'words') {
-            const el = document.getElementById('todayCount');
-            if (el) el.textContent = cards.length;
-        }
-    };
-    
     if (cards.length === 0) {
         container.innerHTML = '<div class="bg-[#111111] rounded-xl p-8 text-center text-gray-400 border border-[#303030]">🎉 No words for today! Rest or create a new dictionary.</div>';
         return;
     }
     
-    const grouped = {};
+    const grouped = Object.create(null);
     for (const card of cards) {
         const dictName = card.dictionaryName || 'No dictionary';
         if (!grouped[dictName]) grouped[dictName] = [];
         grouped[dictName].push(card);
     }
     
-    container.innerHTML = '';
+    const fragment = document.createDocumentFragment();
     let globalIndex = 1;
     
     for (const [dictName, dictCards] of Object.entries(grouped)) {
@@ -828,8 +822,8 @@ async function loadToday() {
             <div>
                 <span class="text-white font-bold text-lg">📘 ${escapeHtml(dictName)}</span>
                 <span class="text-white/70 text-sm ml-2">(${dictCards.length})</span>
-                <span class="text-white/50 text-sm ml-2">✅ <span class="checked-count-${dictName.replace(/\s/g, '')}">0</span></span>
-                ${sourcesDisplay || linksDisplay ? `<div class="text-white/50 text-[10px] mt-1 flex flex-wrap gap-1">${sourcesDisplay ? '📌 ' + sourcesDisplay : ''}${linksDisplay ? ' ' + linksDisplay : ''}</div>` : ''}
+                <span class="text-white/50 text-sm ml-2">✅ <span class="checked-count">0</span></span>
+                ${sourcesDisplay || linksDisplay ? '<div class="text-white/50 text-[10px] mt-1 flex flex-wrap gap-1" data-group-sources></div>' : ''}
             </div>
             <div class="flex gap-2 flex-wrap">
                 ${hasLinks ? `<button data-links="${esc(JSON.stringify(firstCard.links))}" class="show-links-btn bg-[#222222] hover:bg-[#393939] text-white font-bold py-1.5 px-3 rounded-lg transition text-sm shadow-lg shadow-[#090909]/20">🔗 Links</button>` : ''}
@@ -838,6 +832,12 @@ async function loadToday() {
                 <button data-dict="${esc(dictName)}" class="close-dict-btn btn-ghost font-semibold py-1.5 px-4 rounded-lg transition text-sm">Mark learned</button>
             </div>
         `;
+        const sourceSummary = topRow.querySelector('[data-group-sources]');
+        if (sourceSummary) sourceSummary.textContent = [sourcesDisplay && '📌 ' + sourcesDisplay, linksDisplay].filter(Boolean).join(' ');
+        const groupMembers = members.get(dictName) ?? dictCards;
+        const state = reviewGroupState(groupMembers);
+        tracking.set(dictName, state);
+        appendReviewMetadata(topRow.firstElementChild.firstElementChild, groupMembers, dictName, state, true);
         headerDiv.appendChild(topRow);
         
         const bottomRow = document.createElement('div');
@@ -852,7 +852,7 @@ async function loadToday() {
             <button data-dict="${esc(dictName)}" data-interval="60" class="dict-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">60d</button>
             <div class="flex items-center gap-0.5 bg-white/10 rounded px-1.5 py-0.5">
                 <span class="text-white/80 text-xs">⚡</span>
-                <input type="number" id="custom-interval-dict-${dictName.replace(/\s/g, '')}" placeholder="days" class="w-10 bg-white/20 text-white placeholder-white/50 rounded px-1 py-0.5 text-xs text-center border-0 focus:outline-none" min="1" value="7">
+                <input type="number" placeholder="days" class="w-10 bg-white/20 text-white placeholder-white/50 rounded px-1 py-0.5 text-xs text-center border-0 focus:outline-none" min="1" value="7">
                 <button data-dict="${esc(dictName)}" class="dict-custom-btn bg-[#222222] hover:bg-[#393939] text-white font-bold py-0.5 px-2 rounded text-xs transition">OK</button>
             </div>
         `;
@@ -885,7 +885,7 @@ async function loadToday() {
             const cardDiv = document.createElement('div');
             cardDiv.dataset.cardId = card.id;
             
-            const checkId = `check-${card.id}`;
+            const checkId = `check-${esc(card.id)}`;
             const truncate = (str, max = 12) => {
                 if (!str) return '—';
                 return str.length > max ? str.slice(0, max) + '…' : str;
@@ -912,10 +912,10 @@ async function loadToday() {
                         <div class="flex items-center gap-2">
                             <span class="text-[11px] font-bold text-[#e5e5e5]">#${globalIndex}</span>
                             <label class="cursor-pointer">
-                                <input type="checkbox" id="${checkId}" aria-label="Select ${esc(fullWord)}" class="word-checkbox w-4 h-4 text-white rounded border-[#393939] bg-[#111111] focus:ring-[#737373]" data-id="${card.id}">
+                                <input type="checkbox" id="${checkId}" aria-label="Select ${esc(fullWord)}" class="word-checkbox w-4 h-4 text-white rounded border-[#393939] bg-[#111111] focus:ring-[#737373]" data-id="${esc(card.id)}">
                             </label>
                         </div>
-                        <span class="text-[10px] text-gray-500" title="${escapeHtml(card.createdAt || '')}">${shortDate}</span>
+                        <span class="text-[10px] text-gray-500" title="${escapeHtml(card.createdAt || '')}">${esc(shortDate)}</span>
                     </div>
                     <div class="text-white text-sm font-semibold break-words cursor-pointer hover:text-[#e5e5e5] transition word-clickable" data-full="${esc(fullPhraseEn)}" title="Click to see full phrase">${escapeHtml(fullPhraseEn)}</div>
                     <div class="text-gray-300 text-sm break-words cursor-pointer hover:text-white transition translate-clickable mt-0.5" data-full="${esc(fullPhraseRu)}" title="Click to see full phrase translation">${escapeHtml(fullPhraseRu)}</div>
@@ -931,7 +931,7 @@ async function loadToday() {
                     <div class="col-span-1 text-center text-[11px] font-bold text-[#e5e5e5]">${globalIndex}</div>
                     <div class="col-span-1 text-center">
                         <label class="cursor-pointer">
-                            <input type="checkbox" id="${checkId}" aria-label="Select ${esc(fullWord)}" class="word-checkbox w-4 h-4 text-white rounded border-[#393939] bg-[#111111] focus:ring-[#737373]" data-id="${card.id}">
+                            <input type="checkbox" id="${checkId}" aria-label="Select ${esc(fullWord)}" class="word-checkbox w-4 h-4 text-white rounded border-[#393939] bg-[#111111] focus:ring-[#737373]" data-id="${esc(card.id)}">
                         </label>
                     </div>
                     <div class="col-span-3 text-white text-sm truncate cursor-pointer hover:text-[#e5e5e5] transition word-clickable" title="Click to see full phrase" data-full="${esc(fullPhraseEn)}">${escapeHtml(shortPhraseEn)}</div>
@@ -945,11 +945,13 @@ async function loadToday() {
         }
         
         dictBlock.appendChild(cardsContainer);
-        container.appendChild(dictBlock);
+        fragment.append(dictBlock);
     }
     
+    container.replaceChildren(fragment);
+
     document.querySelectorAll('.learn-btn').forEach(btn => {
-        btn.addEventListener('click', function(e) {
+        btn.addEventListener('click', async function(e) {
             e.preventDefault();
             const dictName = this.dataset.dict;
             const dictBlock = this.closest('.bg-\\[\\#1a1a1a\\].rounded-2xl');
@@ -996,7 +998,7 @@ async function loadToday() {
             try {
                 const linksData = this.dataset.links;
                 const links = JSON.parse(linksData);
-                if (links && links.length > 0) {
+                if (Array.isArray(links) && links.length > 0) {
                     showLinksModal(links);
                 } else {
                     alert('ℹ️ No links available');
@@ -1080,13 +1082,13 @@ async function loadToday() {
         checkbox.addEventListener('change', function() {
             const dictBlock = this.closest('.bg-\\[\\#1a1a1a\\].rounded-2xl');
             const checkedCount = dictBlock.querySelectorAll('.word-checkbox:checked').length;
-            const countSpan = dictBlock.querySelector(`[class*="checked-count-"]`);
+            const countSpan = dictBlock.querySelector('.checked-count');
             if (countSpan) countSpan.textContent = checkedCount;
         });
     });
     
     document.querySelectorAll('.close-dict-btn').forEach(btn => {
-        btn.addEventListener('click', function(e) {
+        btn.addEventListener('click', async function(e) {
             e.preventDefault();
             const dictName = this.dataset.dict;
             const dictBlock = this.closest('.bg-\\[\\#1a1a1a\\].rounded-2xl');
@@ -1099,16 +1101,10 @@ async function loadToday() {
             }
             
             if (confirm(`✅ Mark ${checkedCount} words as learned from "${dictName}"?`)) {
-                const promises = [];
-                checkedBoxes.forEach(cb => {
-                    const cardId = cb.dataset.id;
-                    promises.push(markCardAsLearned(cardId));
-                });
-                Promise.all(promises).then(() => {
-                    showToast(`Marked ${checkedCount} word(s) as learned`, 'success');
-                    if (!screens.analytics.classList.contains('hidden')) {
-                        loadAnalytics();
-                    }
+                const ids = new Set([...checkedBoxes].map(box => box.dataset.id));
+                await runDataAction(btn, async () => {
+                    await completeCards(cards.filter(card => ids.has(card.id)));
+                    showToast(`Marked ${checkedCount} word(s) as learned.`, 'success');
                     loadToday();
                 });
             }
@@ -1127,30 +1123,36 @@ async function loadToday() {
                 return;
             }
             const ids = new Set([...dictBlock.querySelectorAll('.word-checkbox')].map(box => box.dataset.id));
-            await postponeVocabulary(cards.filter(card => ids.has(card.id)), days);
+            await postponeVocabulary(cards.filter(card => ids.has(card.id)), days, tracking.get(dictBlock.dataset.dictName));
         });
     });
 }
 
-async function postponeVocabulary(records, days) {
+async function postponeVocabulary(records, days, expected) {
     try {
-        const result = await postponeReviewGroup('cards', records, days);
+        const result = await postponeReviewGroup('cards', records, days, expected);
         if (!result) return;
         const complete = result.changed === records.length;
         showToast(`Postponed ${result.changed} of ${records.length} words to ${result.dateLabel}.`, complete ? 'success' : 'warning');
         loadToday();
     } catch (error) {
         showToast(error.message, 'error');
+        if (error instanceof ReviewConflict || error instanceof DataConflict) loadToday(true);
     }
 }
 
 // ===== LOAD LIBRARY =====
-async function loadDictionaries() {
-    console.log('📚 loadDictionaries called');
+const expandedDictionaries = new Set();
+onLearningRevoked(() => expandedDictionaries.clear());
+
+async function loadDictionaries(force = false) {
     const container = document.getElementById('dictList');
-    const dictMap = await loadPanel(container, 'dictionaries', getAllDictionaries);
-    if (!dictMap) return;
-    
+    if (!container || container.querySelector('[data-unsaved]')) return;
+    const cards = await loadPanel(container, 'dictionaries',
+        () => readLearningCollection('cards', { force }), () => loadDictionaries(true));
+    if (!cards) return;
+    const dictMap = groupReviewMembers('cards', cards);
+
     if (dictMap.size === 0) {
         container.innerHTML = '<div class="bg-[#111111] rounded-xl p-8 text-center text-gray-400 border border-[#303030]">📭 No dictionaries. Create your first!</div>';
         return;
@@ -1187,8 +1189,9 @@ async function loadDictionaries() {
     
     const sortedMonths = Array.from(groupedByMonth.keys()).sort((a, b) => b.localeCompare(a));
     
-    container.innerHTML = '';
-    
+    const fragment = document.createDocumentFragment();
+    for (const name of expandedDictionaries) if (!dictMap.has(name)) expandedDictionaries.delete(name);
+
     for (const monthKey of sortedMonths) {
         const monthData = groupedByMonth.get(monthKey);
         
@@ -1256,134 +1259,152 @@ async function loadDictionaries() {
             `;
             monthBlock.appendChild(dictBlock);
             
-            const tbody = dictBlock.querySelector('tbody');
+            const header = dictBlock.firstElementChild;
+            lazyLibraryGroup(header, header.nextElementSibling, () => {
+                const tbody = dictBlock.querySelector('tbody');
 
-            // Track original values and changed fields per card
-            const originalValues = new Map();   // id -> { word, translation, phraseEn, phraseRu }
-            const changedFields = new Map();    // id -> Set(fieldNames)
+                // Track original values and changed fields per card
+                const persistedValues = new Map(cards.map(card => [card.id, { ...card }]));
+                const originalValues = new Map();   // id -> { word, translation, phraseEn, phraseRu }
+                const changedFields = new Map();    // id -> Set(fieldNames)
 
-            let idx = 1;
-            cards.forEach(card => {
-                const row = tbody.insertRow();
-                row.className = 'border-b border-[#303030] hover:bg-[#111111] transition';
-                row.dataset.cardId = card.id;
+                const saveAllBtn = dictBlock.querySelector('.save-all-btn');
+                const count = saveAllBtn.querySelector('.changed-count');
+                function updateSaveCount() {
+                    count.textContent = changedFields.size;
+                    saveAllBtn.classList.toggle('opacity-50', !changedFields.size);
+                    saveAllBtn.classList.toggle('cursor-not-allowed', !changedFields.size);
+                }
+                let idx = 1;
+                cards.forEach(card => {
+                    const row = tbody.insertRow();
+                    row.className = 'border-b border-[#303030] hover:bg-[#111111] transition';
+                    row.dataset.cardId = card.id;
 
-                const initial = {
-                    word: card.word || '',
-                    translation: card.translation || '',
-                    phraseEn: card.phraseEn || card.phrase || '',
-                    phraseRu: card.phraseRu || ''
-                };
-                originalValues.set(card.id, { ...initial });
+                    const initial = {
+                        word: card.word || '',
+                        translation: card.translation || '',
+                        phraseEn: card.phraseEn || card.phrase || '',
+                        phraseRu: card.phraseRu || ''
+                    };
+                    originalValues.set(card.id, { ...initial });
 
-                row.insertCell(0).innerHTML = `<span class="text-xs text-gray-500">${idx}</span>`;
-                row.insertCell(1).innerHTML = `<input class="edit-input w-full p-1 border border-[#303030] rounded text-sm bg-[#111111] text-gray-200 focus:border-[#737373] transition" data-field="word" aria-label="English word" value="${escapeHtml(initial.word)}">`;
-                row.insertCell(2).innerHTML = `<input class="edit-input w-full p-1 border border-[#303030] rounded text-sm bg-[#111111] text-gray-200 focus:border-[#737373] transition" data-field="translation" aria-label="Russian translation" value="${escapeHtml(initial.translation)}">`;
-                row.insertCell(3).innerHTML = `<input class="edit-input w-full p-1 border border-[#303030] rounded text-sm bg-[#111111] text-gray-200 focus:border-[#737373] transition" data-field="phraseEn" aria-label="English phrase" value="${escapeHtml(initial.phraseEn)}">`;
-                row.insertCell(4).innerHTML = `<input class="edit-input w-full p-1 border border-[#303030] rounded text-sm bg-[#111111] text-gray-200 focus:border-[#737373] transition" data-field="phraseRu" aria-label="Russian phrase" value="${escapeHtml(initial.phraseRu)}">`;
-                row.insertCell(5).innerHTML = `<span class="text-xs bg-[#222222]/30 text-[#e5e5e5] px-2 py-0.5 rounded-full border border-[#303030]/30">${card.interval || 1} days</span>`;
-                row.insertCell(6).innerHTML = `<span class="text-xs text-gray-400">${escapeHtml(card.createdAt || formatDate(new Date()))}</span>`;
-                row.insertCell(7).innerHTML = `<button data-id="${card.id}" aria-label="Delete word" class="delete-card-btn text-red-400 hover:text-red-300 transition">🗑</button>`;
+                    row.insertCell(0).innerHTML = `<span class="text-xs text-gray-500">${idx}</span>`;
+                    row.insertCell(1).innerHTML = `<input class="edit-input w-full p-1 border border-[#303030] rounded text-sm bg-[#111111] text-gray-200 focus:border-[#737373] transition" data-field="word" aria-label="English word">`;
+                    row.cells[1].firstElementChild.value = initial.word ?? '';
+                    row.insertCell(2).innerHTML = `<input class="edit-input w-full p-1 border border-[#303030] rounded text-sm bg-[#111111] text-gray-200 focus:border-[#737373] transition" data-field="translation" aria-label="Russian translation">`;
+                    row.cells[2].firstElementChild.value = initial.translation ?? '';
+                    row.insertCell(3).innerHTML = `<input class="edit-input w-full p-1 border border-[#303030] rounded text-sm bg-[#111111] text-gray-200 focus:border-[#737373] transition" data-field="phraseEn" aria-label="English phrase">`;
+                    row.cells[3].firstElementChild.value = initial.phraseEn ?? '';
+                    row.insertCell(4).innerHTML = `<input class="edit-input w-full p-1 border border-[#303030] rounded text-sm bg-[#111111] text-gray-200 focus:border-[#737373] transition" data-field="phraseRu" aria-label="Russian phrase">`;
+                    row.cells[4].firstElementChild.value = initial.phraseRu ?? '';
+                    row.insertCell(5).innerHTML = `<span class="text-xs bg-[#222222]/30 text-[#e5e5e5] px-2 py-0.5 rounded-full border border-[#303030]/30">${esc(card.interval || 1)} days</span>`;
+                    row.insertCell(6).innerHTML = `<span class="text-xs text-gray-400">${escapeHtml(card.createdAt || formatDate(new Date()))}</span>`;
+                    row.insertCell(7).innerHTML = `<button data-id="${esc(card.id)}" aria-label="Delete word" class="delete-card-btn text-red-400 hover:text-red-300 transition">🗑</button>`;
 
-                // Track edits in this row
-                row.querySelectorAll('.edit-input').forEach(inp => {
-                    inp.addEventListener('input', () => {
-                        const field = inp.dataset.field;
-                        const orig = originalValues.get(card.id)?.[field] ?? '';
-                        const id = card.id;
-                        if (!changedFields.has(id)) changedFields.set(id, new Set());
+                    // Track edits in this row
+                    row.querySelectorAll('.edit-input').forEach(inp => {
+                        inp.addEventListener('input', () => {
+                            const field = inp.dataset.field;
+                            const orig = originalValues.get(card.id)?.[field] ?? '';
+                            const id = card.id;
+                            if (!changedFields.has(id)) changedFields.set(id, new Set());
 
-                        if (inp.value !== orig) {
-                            changedFields.get(id).add(field);
-                            inp.classList.add('border-green-500');
-                        } else {
-                            changedFields.get(id).delete(field);
-                            inp.classList.remove('border-green-500');
-                        }
+                            if (inp.value !== orig) {
+                                changedFields.get(id).add(field);
+                                inp.classList.add('border-green-500');
+                            } else {
+                                changedFields.get(id).delete(field);
+                                inp.classList.remove('border-green-500');
+                            }
 
-                        // Update Save All button counter and enabled state
-                        const totalChanged = Array.from(changedFields.values()).filter(s => s.size > 0).length;
-                        const saveAllBtn = dictBlock.querySelector('.save-all-btn');
-                        if (saveAllBtn) {
-                            const c = saveAllBtn.querySelector('.changed-count');
-                            if (c) c.textContent = totalChanged;
-                            saveAllBtn.classList.toggle('opacity-50', totalChanged === 0);
-                            saveAllBtn.classList.toggle('cursor-not-allowed', totalChanged === 0);
+                            inp.toggleAttribute('data-unsaved', inp.value !== orig);
+
+                            if (!changedFields.get(id).size) changedFields.delete(id);
+                            updateSaveCount();
+                        });
+                    });
+
+                    idx++;
+                });
+
+                // Delete single card
+                tbody.querySelectorAll('.delete-card-btn').forEach(btn => {
+                    btn.addEventListener('click', async (e) => {
+                        if (confirm('🗑️ Delete card permanently?')) {
+                            await runDataAction(btn, async () => {
+                                const { id, ...expected } = persistedValues.get(btn.dataset.id);
+                                await deleteDocsBatch([{ coll: 'cards', id, expected }]);
+                                const row = btn.closest('tr');
+                                changedFields.delete(btn.dataset.id);
+                                updateSaveCount();
+                                row.remove();
+                                showToast('Word deleted.', 'success');
+                                loadDictionaries();
+                            });
                         }
                     });
                 });
 
-                idx++;
-            });
-            
-            const headerDiv = dictBlock.querySelector('.flex.justify-between');
-            headerDiv.setAttribute('data-expand-control', '');
-            headerDiv.setAttribute('aria-expanded', 'false');
-            headerDiv.addEventListener('click', function(e) {
-                const content = this.nextElementSibling;
-                content.classList.toggle('hidden');
-                this.setAttribute('aria-expanded', String(!content.classList.contains('hidden')));
-                const icon = this.querySelector('.toggle-icon');
-                icon.textContent = content.classList.contains('hidden') ? '▼' : '▲';
-            });
-            
-            // Delete single card
-            tbody.querySelectorAll('.delete-card-btn').forEach(btn => {
-                btn.addEventListener('click', async (e) => {
-                    if (confirm('🗑️ Delete card permanently?')) {
-                        await deleteCard(btn.dataset.id);
-                        loadDictionaries();
-                    }
-                });
-            });
-
-            // Save All: send only changed cards in one batch
-            const saveAllBtn = dictBlock.querySelector('.save-all-btn');
-            if (saveAllBtn) {
-                saveAllBtn.addEventListener('click', async () => {
-                    const toUpdate = [];
-                    changedFields.forEach((fields, id) => {
-                        if (fields.size === 0) return;
-                        const row = tbody.querySelector(`tr[data-card-id="${id}"]`);
-                        if (!row) return;
-                        const patch = {};
-                        row.querySelectorAll('.edit-input').forEach(inp => {
-                            if (fields.has(inp.dataset.field)) {
-                                patch[inp.dataset.field] = inp.value;
+                // Save All: send only changed cards in one batch
+                if (saveAllBtn) {
+                    saveAllBtn.addEventListener('click', async () => {
+                        const toUpdate = [];
+                        changedFields.forEach((fields, id) => {
+                            if (fields.size === 0) return;
+                            const row = tbody.querySelector(`tr[data-card-id="${CSS.escape(id)}"]`);
+                            if (!row) return;
+                            const patch = {};
+                            row.querySelectorAll('.edit-input').forEach(inp => {
+                                if (fields.has(inp.dataset.field)) {
+                                    patch[inp.dataset.field] = inp.value;
+                                }
+                            });
+                            if (Object.keys(patch).length > 0) {
+                                const original = persistedValues.get(id);
+                                const expected = Object.fromEntries(Object.keys(patch).map(field => [field, original[field]]));
+                                // Compare the persisted fields, including missing legacy fields.
+                                toUpdate.push({ id, fields: patch, expected });
                             }
                         });
-                        if (Object.keys(patch).length > 0) {
-                            toUpdate.push({ id, fields: patch });
+
+                        if (toUpdate.length === 0) {
+                            showToast('No changes to save', 'info');
+                            return;
+                        }
+
+                        if (saveAllBtn.disabled) return;
+                        saveAllBtn.disabled = true;
+                        const originalHTML = saveAllBtn.innerHTML;
+                        saveAllBtn.innerHTML = '⏳ Saving...';
+
+                        try {
+                            const count = await updateCardsBatch(toUpdate);
+                            showToast(`✅ Saved ${count} card(s)`, 'success');
+                            for (const { id, fields } of toUpdate) {
+                                Object.assign(originalValues.get(id), fields);
+                                Object.assign(persistedValues.get(id), fields);
+                                const row = tbody.querySelector(`tr[data-card-id="${CSS.escape(id)}"]`);
+                                for (const input of row.querySelectorAll('.edit-input')) input.dispatchEvent(new Event('input'));
+                            }
+                            loadDictionaries();
+                        } catch (err) {
+                            showToast(dataMessage(err), 'error');
+                        } finally {
+                            saveAllBtn.disabled = false;
+                            saveAllBtn.innerHTML = originalHTML;
                         }
                     });
-
-                    if (toUpdate.length === 0) {
-                        showToast('No changes to save', 'info');
-                        return;
-                    }
-
-                    saveAllBtn.disabled = true;
-                    const originalHTML = saveAllBtn.innerHTML;
-                    saveAllBtn.innerHTML = '⏳ Saving...';
-
-                    try {
-                        const count = await updateCardsBatch(toUpdate);
-                        showToast(`✅ Saved ${count} card(s)`, 'success');
-                        changedFields.clear();
-                        loadDictionaries();
-                    } catch (err) {
-                        console.error('Save All error:', err);
-                        showToast('❌ Failed to save', 'error');
-                    } finally {
-                        saveAllBtn.disabled = false;
-                        saveAllBtn.innerHTML = originalHTML;
-                    }
-                });
-            }
+                }
+            }, { expanded: expandedDictionaries.has(dictName), onToggle: open => {
+                if (open) expandedDictionaries.add(dictName);
+                else expandedDictionaries.delete(dictName);
+            } });
         }
         
-        container.appendChild(monthBlock);
+        fragment.append(monthBlock);
     }
+    container.replaceChildren(fragment);
 }
 
 // ===== АНАЛИТИКА =====
@@ -1392,44 +1413,75 @@ let allCardsCache = [];
 let allPhrasesCache = [];
 let analyticsModel;
 let analyticsRequest = 0;
+let analyticsDay;
+const periodModels = new Map();
 const analyticsStatus = document.getElementById('analyticsStatus');
 const analyticsContent = document.getElementById('analyticsContent');
 const analyticsExport = document.getElementById('exportPdfBtn');
 
-async function loadAnalytics() {
+async function loadAnalytics(force = false) {
     const request = ++analyticsRequest;
-    analyticsModel = null;
-    analyticsContent.classList.add('hidden');
     analyticsContent.setAttribute('aria-busy', 'true');
     analyticsExport.disabled = true;
     analyticsStatus.dataset.state = 'loading';
-    analyticsStatus.textContent = 'Loading analytics…';
+    analyticsStatus.textContent = analyticsModel ? 'Refreshing analytics…' : 'Loading analytics…';
     try {
-        const snapshot = await Promise.all([getAllCards(), getAllPhrases()]);
+        const snapshot = await Promise.all([
+            readLearningCollection('cards', { force }), readLearningCollection('phrases', { force })
+        ]);
         if (request !== analyticsRequest) return;
-        [allCardsCache, allPhrasesCache] = snapshot;
-        analyticsStatus.dataset.state = 'unverified';
-        analyticsStatus.textContent = allCardsCache.length || allPhrasesCache.length
-            ? 'Showing the available snapshot. It may be cached. Freshness is unverified.'
-            : 'The available snapshot contains no records. The server result could not be verified.';
+        const [cards, phrases] = snapshot.map(value => value.records);
+        const day = new Date().toDateString();
+        const changed = cards !== allCardsCache || phrases !== allPhrasesCache || day !== analyticsDay;
+        [allCardsCache, allPhrasesCache] = [cards, phrases];
+        analyticsDay = day;
+        if (changed) {
+            periodModels.clear();
+            renderForecast(cards);
+        }
+        const stale = snapshot.some(value => value.state === 'stale');
+        analyticsStatus.dataset.state = stale ? 'stale' : 'ready';
+        analyticsStatus.textContent = stale ? 'Showing the last confirmed snapshot. Use Refresh to retry.'
+            : 'Based on confirmed Firestore data.';
         applyAnalyticsFilter();
         analyticsContent.classList.remove('hidden');
         analyticsExport.disabled = false;
     } catch (error) {
         if (request !== analyticsRequest) return;
-        console.error('Analytics load failed:', error);
         analyticsModel = null;
+        allCardsCache = allPhrasesCache = [];
+        periodModels.clear();
+        analyticsContent.classList.add('hidden');
         analyticsStatus.dataset.state = 'error';
-        analyticsStatus.textContent = 'Analytics could not load. Try again to retrieve the available records.';
+        analyticsStatus.textContent = `Analytics unavailable. ${dataMessage(error)}`;
     } finally {
         if (request === analyticsRequest) analyticsContent.removeAttribute('aria-busy');
     }
 }
 
+onDataChanged(() => {
+    if (!screens.analytics.classList.contains('hidden')) void loadAnalytics();
+});
+onLearningRevoked(() => {
+    analyticsRequest++;
+    analyticsModel = null;
+    allCardsCache = allPhrasesCache = [];
+    periodModels.clear();
+    savedLinks = [];
+    selectedSources.clear();
+});
+
 function applyAnalyticsFilter() {
-    analyticsModel = buildAnalytics(allCardsCache, allPhrasesCache, currentFilter);
-    renderDashboard(analyticsModel);
-    renderForecast(allCardsCache);
+    const day = new Date().toDateString();
+    if (analyticsDay !== day) {
+        analyticsDay = day;
+        periodModels.clear();
+        renderForecast(allCardsCache);
+    }
+    if (!periodModels.has(currentFilter)) periodModels.set(currentFilter, buildAnalytics(allCardsCache, allPhrasesCache, currentFilter));
+    const model = periodModels.get(currentFilter);
+    if (analyticsModel !== model) renderDashboard(model);
+    analyticsModel = model;
     window.dispatchEvent(new CustomEvent('analytics:rendered', { detail: { filter: currentFilter } }));
 }
 
@@ -1439,8 +1491,7 @@ filterButtons.forEach(button => button.addEventListener('click', () => {
     for (const filter of filterButtons) filter.setAttribute('aria-pressed', String(filter === button));
     if (analyticsModel) applyAnalyticsFilter();
 }));
-document.getElementById('refreshAnalyticsBtn').addEventListener('click', loadAnalytics);
-window.refreshAnalyticsExtra = loadAnalytics;
+document.getElementById('refreshAnalyticsBtn').addEventListener('click', () => loadAnalytics(true));
 
 analyticsExport.addEventListener('click', () => {
     if (!analyticsModel) return;
@@ -1517,12 +1568,6 @@ function renderForecast(cards) {
     const BLOCK_OVERLOAD_THRESHOLD = 5;
     const overloadDays = sorted.filter(d => d.totalCount >= OVERLOAD_THRESHOLD);
     
-    sorted.forEach(entry => {
-        for (const [, blockCards] of entry.blocks) {
-            blockCards.sort((a, b) => (a.word || '').localeCompare(b.word || ''));
-        }
-    });
-    
     sorted.forEach((entry, idx) => {
         const diffDays = Math.round((entry.date - today) / (1000 * 60 * 60 * 24));
         const blockCount = entry.blocks.size;
@@ -1546,55 +1591,60 @@ function renderForecast(cards) {
         if (entry.totalCount > 100 || blockCount >= 8) { loadColor = 'accent-yellow'; loadLabel = '🔥 Very high'; }
         
         const blockId = `forecast-block-${idx}`;
-        const blockEntries = Array.from(entry.blocks.entries());
-        let blocksHtml = '';
-        
-        blockEntries.forEach(([blockName, blockCards]) => {
-            const wordsRows = blockCards.map((c, i) => {
-                const safeWord = escapeHtml(c.word || '—');
-                const safeTrans = escapeHtml(c.translation || '—');
-                const safePhraseEn = escapeHtml(c.phraseEn || c.phrase || '');
-                const safePhraseRu = escapeHtml(c.phraseRu || '');
-                return `
-                    <div class="flex items-start gap-2 py-1.5 px-3 border-b border-[#303030]/30 last:border-0">
-                        <span class="text-[10px] text-gray-500 w-6 shrink-0 text-right mt-1">${i + 1}.</span>
-                        <div class="flex-1 min-w-0">
-                            <div class="flex flex-wrap items-baseline gap-2">
-                                <span class="text-[#e5e5e5] text-sm font-semibold">${safeWord}</span>
-                                <span class="text-gray-500 text-xs">→</span>
-                                <span class="text-gray-300 text-sm">${safeTrans}</span>
+        function populateForecast(details) {
+            const blockEntries = Array.from(entry.blocks.entries());
+            let blocksHtml = '';
+
+            blockEntries.forEach(([blockName, blockCards]) => {
+                blockCards.sort((a, b) => (a.word || '').localeCompare(b.word || ''));
+                const wordsRows = blockCards.map((c, i) => {
+                    const safeWord = escapeHtml(c.word || '—');
+                    const safeTrans = escapeHtml(c.translation || '—');
+                    const safePhraseEn = escapeHtml(c.phraseEn || c.phrase || '');
+                    const safePhraseRu = escapeHtml(c.phraseRu || '');
+                    return `
+                        <div class="flex items-start gap-2 py-1.5 px-3 border-b border-[#303030]/30 last:border-0">
+                            <span class="text-[10px] text-gray-500 w-6 shrink-0 text-right mt-1">${i + 1}.</span>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex flex-wrap items-baseline gap-2">
+                                    <span class="text-[#e5e5e5] text-sm font-semibold">${safeWord}</span>
+                                    <span class="text-gray-500 text-xs">→</span>
+                                    <span class="text-gray-300 text-sm">${safeTrans}</span>
+                                </div>
+                                ${safePhraseEn ? `<div class="text-white/80 text-xs mt-0.5">📖 ${safePhraseEn}</div>` : ''}
+                                ${safePhraseRu ? `<div class="text-gray-400 text-xs mt-0.5">→ ${safePhraseRu}</div>` : ''}
                             </div>
-                            ${safePhraseEn ? `<div class="text-white/80 text-xs mt-0.5">📖 ${safePhraseEn}</div>` : ''}
-                            ${safePhraseRu ? `<div class="text-gray-400 text-xs mt-0.5">→ ${safePhraseRu}</div>` : ''}
                         </div>
+                    `;
+                }).join('');
+
+                blocksHtml += `
+                    <div class="mb-2 last:mb-0 bg-[#111111] rounded-lg border border-[#303030] overflow-hidden">
+                        <div class="flex items-center justify-between px-3 py-2  bg-[#222222] border-b border-[#303030]">
+                            <span class="text-[#e5e5e5] text-sm font-bold truncate">📘 ${escapeHtml(blockName)}</span>
+                            <span class="text-[10px] bg-[#222222]/30 text-[#e5e5e5] px-2 py-0.5 rounded-full font-bold border border-[#303030]/30 shrink-0 ml-2">
+                                ${blockCards.length} ${blockCards.length === 1 ? 'word' : 'words'}
+                            </span>
+                        </div>
+                        <div>${wordsRows}</div>
                     </div>
                 `;
-            }).join('');
-            
-            blocksHtml += `
-                <div class="mb-2 last:mb-0 bg-[#111111] rounded-lg border border-[#303030] overflow-hidden">
-                    <div class="flex items-center justify-between px-3 py-2  bg-[#222222] border-b border-[#303030]">
-                        <span class="text-[#e5e5e5] text-sm font-bold truncate">📘 ${escapeHtml(blockName)}</span>
-                        <span class="text-[10px] bg-[#222222]/30 text-[#e5e5e5] px-2 py-0.5 rounded-full font-bold border border-[#303030]/30 shrink-0 ml-2">
-                            ${blockCards.length} ${blockCards.length === 1 ? 'word' : 'words'}
-                        </span>
-                    </div>
-                    <div>${wordsRows}</div>
-                </div>
-            `;
-        });
-        
-        const phrasesHtml = entry.phrases.length ? `
-            <div class="mb-2 bg-[#111111] rounded-lg border border-[#303030] p-2">
-                <div class="text-sm font-bold text-white px-1 pb-1">💬 Phrases (${entry.phrases.length})</div>
-                ${entry.phrases.map((p, i) => `
-                    <div class="text-sm px-1 py-0.5">
-                        <span class="text-gray-500">${i + 1}.</span>
-                        <span class="text-white">${escapeHtml(p.english || '')}</span>
-                        <span class="text-gray-500">→</span>
-                        <span class="text-gray-300">${escapeHtml(p.russian || '')}</span>
-                    </div>`).join('')}
-            </div>` : '';
+            });
+
+            const phrasesHtml = entry.phrases.length ? `
+                <div class="mb-2 bg-[#111111] rounded-lg border border-[#303030] p-2">
+                    <div class="text-sm font-bold text-white px-1 pb-1">💬 Phrases (${entry.phrases.length})</div>
+                    ${entry.phrases.map((p, i) => `
+                        <div class="text-sm px-1 py-0.5">
+                            <span class="text-gray-500">${i + 1}.</span>
+                            <span class="text-white">${escapeHtml(p.english || '')}</span>
+                            <span class="text-gray-500">→</span>
+                            <span class="text-gray-300">${escapeHtml(p.russian || '')}</span>
+                        </div>`).join('')}
+                </div>` : '';
+
+            details.innerHTML = blocksHtml + phrasesHtml;
+        }
 
         const block = document.createElement('div');
         block.className = 'bg-[#1a1a1a] rounded-xl border border-[#303030] overflow-hidden';
@@ -1614,13 +1664,15 @@ function renderForecast(cards) {
                 </div>
             </div>
             <div id="${blockId}" class="forecast-content hidden p-2">
-                ${blocksHtml}${phrasesHtml}
+                <div data-forecast-details></div>
                 <div class="mt-2 px-3 py-2 bg-[#111111] rounded-lg border border-[#303030] flex justify-between items-center text-[10px]">
                     <span class="text-gray-500">💡 ${blockCount} block(s) • ${entry.totalCount} words total on this day</span>
                     <span class="${loadColor} font-bold">${loadLabel}</span>
                 </div>
             </div>
         `;
+        lazyLibraryGroup(block.firstElementChild, block.lastElementChild,
+            () => populateForecast(block.querySelector('[data-forecast-details]')), { expanded: idx === 0 });
         container.appendChild(block);
     });
     
@@ -1650,31 +1702,6 @@ function renderForecast(cards) {
     `;
     container.appendChild(summary);
     
-    container.querySelectorAll('.forecast-header').forEach(header => {
-        header.addEventListener('click', function() {
-            const targetId = this.dataset.target;
-            const content = document.getElementById(targetId);
-            const icon = this.querySelector('.toggle-icon');
-            this.setAttribute('aria-expanded', String(content.classList.contains('hidden')));
-            if (content.classList.contains('hidden')) {
-                content.classList.remove('hidden');
-                icon.textContent = '▲';
-            } else {
-                content.classList.add('hidden');
-                icon.textContent = '▼';
-            }
-        });
-    });
-    
-    const firstContent = document.getElementById('forecast-block-0');
-    const firstHeader = container.querySelector('.forecast-header');
-    if (firstContent && firstHeader) {
-        firstContent.classList.remove('hidden');
-        firstHeader.setAttribute('aria-expanded', 'true');
-        const icon = firstHeader.querySelector('.toggle-icon');
-        if (icon) icon.textContent = '▲';
-    }
-    
     if (warningEl) {
         if (overloadDays.length > 0) {
             const worst = overloadDays.reduce((max, d) => d.totalCount > max.totalCount ? d : max, overloadDays[0]);
@@ -1703,183 +1730,33 @@ function renderForecast(cards) {
     }
 }
 
-// ===== СОХРАНЕНИЕ СЛОВАРЯ (валидация + таблица дублей) =====
 document.getElementById('saveDictBtn').addEventListener('click', async function() {
-    if (this.disabled) return;
-
-    const name = document.getElementById('dictName').value.trim();
-    const text = document.getElementById('wordsInput').value;
-    const interval = parseInt(document.getElementById('intervalSelect').value);
-    const sources = Array.from(selectedSources);
-    const links = savedLinks;
-    const createDate = document.getElementById('createDate').value;
-
-    if (!name) { alert('Enter dictionary name'); return; }
-    if (!text.trim()) { alert('Enter words'); return; }
-
-    const parsed = parseCardText(text);
-    if (parsed.invalid.length > 0) {
-        const list = parsed.invalid
-            .slice(0, 8)
-            .map(e => `• Строка ${e.lineNum}: ${e.error}`)
-            .join('\n');
-        alert(`❌ Ошибки в формате (${parsed.invalid.length}):\n\n${list}${parsed.invalid.length > 8 ? '\n…' : ''}`);
-        return;
-    }
-    if (parsed.valid.length === 0) {
-        alert('⚠️ Нет валидных строк для добавления');
-        return;
-    }
-
-    const existing = await getAllDictionaries();
-    const existingCards = existing.get(name) || [];
-    const existingWords = new Set(existingCards.map(c => (c.word || '').toLowerCase()));
-
-    const duplicates = parsed.valid.filter(v => existingWords.has(v.word.toLowerCase()));
-    const unique = parsed.valid.filter(v => !existingWords.has(v.word.toLowerCase()));
-
-    if (duplicates.length > 0) {
-        const decision = await showDuplicatesTable(duplicates);
-        const toAdd = unique.concat(duplicates.filter(d => decision.addSet.has(d.lineNum)));
-        if (toAdd.length === 0) {
-            showToast('Все строки отклонены — ничего не добавлено', 'warning');
-            return;
-        }
-        const rebuiltText = toAdd.map(v =>
-            `${v.phraseEn} — ${v.phraseRu} — ${v.word} — ${v.translation}`
-        ).join('\n');
-        return doSave(rebuiltText);
-    }
-
-    return doSave(text);
-
-    async function doSave(finalText) {
-        const btn = document.getElementById('saveDictBtn');
-        if (btn.disabled) return;
-        btn.disabled = true;
-        const originalText = btn.textContent;
-        btn.textContent = '⏳ Saving...';
-        try {
-            const res = await runReviewAction(() => createDictionary(name, finalText, interval, sources, links, createDate, {
-                approveReviewDate: (date, records, persist) => approveReviewDate('cards', date, records, persist)
-            }));
-            if (res === null) return;
-            const count = (typeof res === 'number') ? res : res.created;
-            let msg = `✅ ${count} добавлено в «${name}»`;
-            if (typeof res === 'object' && res.skipped > 0) msg += `, ${res.skipped} дублей пропущено`;
-            showToast(msg, 'success');
-
-            document.getElementById('dictName').value = '';
-            document.getElementById('wordsInput').value = '';
-            document.getElementById('createDate').value = setCurrentDate();
-            selectedSources.clear();
-            savedLinks = [];
-            renderSelectedSources();
-            document.querySelectorAll('.source-btn').forEach(b => {
-                b.setAttribute('aria-pressed', 'false');
-                b.classList.remove('bg-[#222222]', 'text-white');
-                b.classList.add('bg-[#303030]', 'text-gray-300');
-            });
-            showScreen('today');
-        } catch (e) {
-            console.error('Save error:', e);
-            alert('❌ ' + (e.message || 'Failed to save'));
-        } finally {
-            btn.disabled = false;
-            btn.textContent = originalText;
-        }
-    }
+    const input = document.getElementById('wordsInput');
+    const name = document.getElementById('dictName');
+    const date = document.getElementById('createDate');
+    const result = await runImport('cards', this, {
+        name: name.value.trim(),
+        interval: Number(document.getElementById('intervalSelect').value),
+        sources: [...selectedSources],
+        links: [...savedLinks],
+        createDate: date.value
+    }, input.value);
+    if (!result) return;
+    input.value = result.remaining;
+    if (result.remaining) return;
+    name.value = '';
+    date.value = setCurrentDate();
+    selectedSources.clear();
+    savedLinks = [];
+    renderSelectedSources();
+    document.querySelectorAll('.source-btn').forEach(button => {
+        button.setAttribute('aria-pressed', 'false');
+        button.classList.remove('bg-[#222222]', 'text-white');
+        button.classList.add('bg-[#303030]', 'text-gray-300');
+    });
+    showScreen('today');
 });
 
-// ===== 📊 ТАБЛИЦА ДУБЛЕЙ =====
-function showDuplicatesTable(duplicates) {
-    return new Promise(resolve => {
-        const old = document.getElementById('duplicatesModal');
-        if (old) old.remove();
-
-        const modal = document.createElement('div');
-        modal.id = 'duplicatesModal';
-        modal.className = 'fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 ';
-
-        const rows = duplicates.map((d, i) => `
-            <tr class="border-b border-[#303030] hover:bg-[#111111]">
-                <td class="p-2 text-xs text-gray-500">${i + 1}</td>
-                <td class="p-2">
-                    <select class="dup-decision w-full bg-[#111111] text-gray-200 text-xs rounded p-1 border border-[#303030]" data-line="${d.lineNum}">
-                        <option value="add">➕ Добавить</option>
-                        <option value="reject">🚫 Отклонить</option>
-                    </select>
-                </td>
-                <td class="p-2 text-[#e5e5e5] text-xs">${escapeHtml(d.phraseEn)}</td>
-                <td class="p-2 text-gray-300 text-xs">${escapeHtml(d.phraseRu)}</td>
-                <td class="p-2 text-[#e5e5e5] text-xs">${escapeHtml(d.word)}</td>
-                <td class="p-2 text-gray-300 text-xs">${escapeHtml(d.translation)}</td>
-            </tr>
-        `).join('');
-
-        modal.innerHTML = `
-            <div class="bg-[#1a1a1a] rounded-2xl max-w-3xl w-full p-5 border border-[#303030] shadow-2xl">
-                <div class="flex justify-between items-center mb-3">
-                    <h3 class="text-lg font-bold text-yellow-400">⚠️ Найдены дубли (${duplicates.length})</h3>
-                    <button id="dupCancelBtn" aria-label="Cancel duplicate selection" class="text-gray-400 hover:text-white text-2xl leading-none">&times;</button>
-                </div>
-                <p class="text-xs text-gray-400 mb-3">Эти слова уже есть в словаре. Выберите: добавить повторно или отклонить.</p>
-                <div class="overflow-x-auto max-h-80 overflow-y-auto rounded-lg border border-[#303030]">
-                    <table class="w-full text-xs">
-                        <thead class="bg-[#111111] sticky top-0">
-                            <tr>
-                                <th class="p-2 text-left text-gray-400">#</th>
-                                <th class="p-2 text-left text-gray-400">Решение</th>
-                                <th class="p-2 text-left text-gray-400">Phrase EN</th>
-                                <th class="p-2 text-left text-gray-400">Phrase RU</th>
-                                <th class="p-2 text-left text-gray-400">Word</th>
-                                <th class="p-2 text-left text-gray-400">Translate</th>
-                            </tr>
-                        </thead>
-                        <tbody>${rows}</tbody>
-                    </table>
-                </div>
-                <div class="flex gap-2 mt-4">
-                    <button id="dupAllAddBtn" class="flex-1 bg-green-600 hover:bg-green-700 text-white font-bold py-2 rounded-lg text-sm">➕ Добавить все</button>
-                    <button id="dupAllRejectBtn" class="flex-1 bg-red-600 hover:bg-red-700 text-white font-bold py-2 rounded-lg text-sm">🚫 Отклонить все</button>
-                    <button id="dupApplyBtn" class="flex-1 bg-[#222222] hover:bg-[#393939] text-white font-bold py-2 rounded-lg text-sm">✅ Применить</button>
-                </div>
-            </div>
-        `;
-        document.body.appendChild(modal);
-
-        const addSet = new Set();
-        const rejectSet = new Set();
-
-        const apply = () => {
-            modal.querySelectorAll('.dup-decision').forEach(sel => {
-                const lineNum = parseInt(sel.dataset.line);
-                if (sel.value === 'add') addSet.add(lineNum);
-                else rejectSet.add(lineNum);
-            });
-        };
-
-        const close = (result) => {
-            modal.remove();
-            resolve(result);
-        };
-
-        document.getElementById('dupCancelBtn').addEventListener('click', () => close({ addSet: new Set(), rejectSet: new Set() }));
-        document.getElementById('dupAllAddBtn').addEventListener('click', () => {
-            modal.querySelectorAll('.dup-decision').forEach(s => s.value = 'add');
-        });
-        document.getElementById('dupAllRejectBtn').addEventListener('click', () => {
-            modal.querySelectorAll('.dup-decision').forEach(s => s.value = 'reject');
-        });
-        document.getElementById('dupApplyBtn').addEventListener('click', () => {
-            apply();
-            close({ addSet, rejectSet });
-        });
-    });
-}
-
-// ===== TOAST =====
-// ==================== 🔍 DUPLICATE ANALYZER ====================
 function normalizeWord(str) {
     if (!str) return '';
     return String(str).toLowerCase().trim().replace(/\s+/g, ' ').replace(/[.,!?;:'"()\[\]{}]/g, '');
@@ -1984,11 +1861,14 @@ async function runDuplicateAnalyzer() {
             }
         }
 
-        renderAnalyzerResult(exactDuplicates, nearDuplicates);
+        if (content.isConnected && !modal.classList.contains('hidden')) renderAnalyzerResult(exactDuplicates, nearDuplicates);
 
     } catch (e) {
-        console.error('Analyzer error:', e);
-        content.innerHTML = `<div class="text-red-400 text-center py-8">❌ Error: ${e.message}</div>`;
+        if (!content.isConnected) return;
+        const message = document.createElement('p');
+        message.className = 'text-red-400 text-center py-8';
+        message.textContent = `Could not analyze duplicates. ${dataMessage(e)}`;
+        content.replaceChildren(message);
     } finally {
         btn.disabled = false;
         btn.innerHTML = originalHTML;
@@ -2037,7 +1917,7 @@ function renderAnalyzerResult(exact, near) {
                             <tbody>
                                 ${group.items.map(item => `
                                     <tr class="border-b border-[#303030]/50 hover:bg-[#111111]">
-                                        <td class="p-2"><input type="checkbox" class="dup-checkbox w-4 h-4 accent-red-500" data-id="${item.id}" data-type="${group.type || 'word'}"></td>
+                                        <td class="p-2"><input type="checkbox" class="dup-checkbox w-4 h-4 accent-red-500" data-id="${esc(item.id)}" data-type="${group.type || 'word'}"></td>
                                         <td class="p-2 text-[#e5e5e5]">${esc(item.word || item.english || '—')}</td>
                                         <td class="p-2 text-gray-300">${esc(item.translation || item.russian || '—')}</td>
                                         <td class="p-2 text-gray-400 text-[11px]">${esc(item.dictionaryName || 'Phrases')}</td>
@@ -2070,7 +1950,7 @@ function renderAnalyzerResult(exact, near) {
                             <tbody>
                                 ${group.items.map(item => `
                                     <tr class="border-b border-[#303030]/50 hover:bg-[#111111]">
-                                        <td class="p-2"><input type="checkbox" class="dup-checkbox w-4 h-4 accent-yellow-500" data-id="${item.id}" data-type="${group.type || 'word'}"></td>
+                                        <td class="p-2"><input type="checkbox" class="dup-checkbox w-4 h-4 accent-yellow-500" data-id="${esc(item.id)}" data-type="${group.type || 'word'}"></td>
                                         <td class="p-2 text-[#e5e5e5]">${esc(item.word || item.english || '—')}</td>
                                         <td class="p-2 text-gray-300">${esc(item.translation || item.russian || '—')}</td>
                                         <td class="p-2 text-gray-400 text-[11px]">${esc(item.dictionaryName || 'Phrases')}</td>
@@ -2097,11 +1977,16 @@ function renderAnalyzerResult(exact, near) {
         </div>
     `;
 
+    const selection = new Map();
+    for (const group of [...exact, ...near]) {
+        const coll = group.type === 'phrase' ? 'phrases' : 'cards';
+        for (const { id, ...expected } of group.items) selection.set(JSON.stringify([coll, id]), { coll, id, expected });
+    }
     content.innerHTML = html;
 
     document.getElementById('closeAnalyzerBtn').addEventListener('click', closeAnalyzerModal);
 
-    document.getElementById('deleteSelectedBtn').addEventListener('click', async () => {
+    document.getElementById('deleteSelectedBtn').addEventListener('click', async event => {
         const checked = content.querySelectorAll('.dup-checkbox:checked');
         if (checked.length === 0) {
             showToast('Nothing selected', 'warning');
@@ -2109,22 +1994,18 @@ function renderAnalyzerResult(exact, near) {
         }
         if (!confirm(`Delete ${checked.length} item(s)? This cannot be undone.`)) return;
 
-        try {
+        await runDataAction(event.currentTarget, async () => {
             const items = [];
             checked.forEach(cb => {
-                items.push({
-                    coll: cb.dataset.type === 'phrase' ? 'phrases' : 'cards',
-                    id: cb.dataset.id
-                });
+                const coll = cb.dataset.type === 'phrase' ? 'phrases' : 'cards';
+                items.push(selection.get(JSON.stringify([coll, cb.dataset.id])));
+
             });
-            await deleteDocsBatch(items);
-            showToast(`Deleted ${checked.length} item(s)`, 'success');
+            const count = await deleteDocsBatch(items);
+            showToast(`Removed ${count} selected record(s).`, 'success');
             closeAnalyzerModal();
-            if (typeof loadDictionaries === 'function') loadDictionaries();
-        } catch (e) {
-            console.error(e);
-            showToast('Failed to delete', 'error');
-        }
+            document.querySelector('#librariesScreen [role="tab"].active')?.click();
+        });
     });
 }
 
@@ -2174,7 +2055,7 @@ function setTodayViewMode(mode) {
     }, 180);
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+whenReady(() => {
     updateViewModeButtons();
 
     const hBtn = document.getElementById('viewModeHorizontal');
@@ -2191,7 +2072,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 });
 
-document.addEventListener('DOMContentLoaded', () => {
+whenReady(() => {
     const btn = document.getElementById('duplicateAnalyzerBtn');
     if (btn) btn.addEventListener('click', runDuplicateAnalyzer);
     const closeBtn = document.getElementById('closeAnalyzerModal');
@@ -2208,5 +2089,33 @@ navBtns.forEach(btn => {
     btn.addEventListener('click', () => showScreen(btn.dataset.nav));
 });
 
+
+function refreshToday() {
+    if (document.getElementById('tabTodayPhrases')?.classList.contains('active')) return loadTodayPhrases(true);
+    return loadToday(true);
+}
+async function refreshLibrary() {
+    const phrasesActive = document.getElementById('tabLibPhrases')?.classList.contains('active');
+    const container = document.getElementById(phrasesActive ? 'phrasesList' : 'dictList');
+    const load = phrasesActive ? loadLibraryPhrases : loadDictionaries;
+    if (!container?.querySelector('[data-unsaved]')) return load(true);
+    // Reconcile pending writes without replacing the user's draft or its
+    // baseline. A subsequent save still detects conflicting server changes.
+    await readLearningCollection(phrasesActive ? 'phrases' : 'cards', { force: true });
+    showToast('Your draft is still open. Copy it before reloading the page if another edit conflicts.', 'info');
+}
+document.getElementById('tabTodayWords').addEventListener('click', () => loadToday());
+document.getElementById('tabLibWords').addEventListener('click', () => loadDictionaries());
+document.getElementById('refreshToday').addEventListener('click', event => runDataAction(event.currentTarget, refreshToday));
+document.getElementById('refreshLibrary').addEventListener('click', event => runDataAction(event.currentTarget, refreshLibrary));
+const refreshOnReconnect = () => {
+    if (!screens.analytics.classList.contains('hidden')) void loadAnalytics(true);
+    if (!screens.today.classList.contains('hidden')) void refreshToday();
+    if (!screens.dictionaries.classList.contains('hidden') && !screens.dictionaries.querySelector('[data-unsaved]')) {
+        void refreshLibrary();
+    }
+};
+window.addEventListener('online', refreshOnReconnect);
+onLearningRevoked(() => window.removeEventListener('online', refreshOnReconnect));
 
 showScreen('create');

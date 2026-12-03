@@ -1,5 +1,7 @@
+import { dataMessage } from './data-sync.js';
+import { onLearningRevoked, requireLearning } from './learning-session.js';
 const dialogIds = ['analyzerModal', 'linksModal', 'textModal', 'linksPreviewModal',
-    'learnModal', 'duplicatesModal', 'studyModal', 'phraseModal'];
+    'learnModal', 'studyModal', 'phraseModal'];
 const dialogSelector = dialogIds.map(id => '#' + id).join(', ');
 const focusableSelector = 'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]';
 let activeDialog;
@@ -12,7 +14,7 @@ function syncDialog() {
 
     if (activeDialog && !next) {
         if (returnFocus?.isConnected) returnFocus.focus();
-        else document.getElementById('workspace').focus();
+        else document.getElementById('workspace')?.focus();
     }
     if (!activeDialog && next) returnFocus = document.activeElement;
     activeDialog = next;
@@ -40,17 +42,22 @@ function prepareControls(root) {
     }
 }
 
-new MutationObserver(records => {
+const observer = new MutationObserver(records => {
     for (const record of records) {
         for (const node of record.addedNodes) prepareControls(node);
     }
     syncDialog();
-}).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+});
+observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+onLearningRevoked(() => {
+    observer.disconnect();
+    activeDialog = returnFocus = undefined;
+});
 
 document.addEventListener('keydown', event => {
     const target = event.target;
-    if (event.key === 'Escape' && activeDialog?.matches('#analyzerModal, #linksModal, #duplicatesModal')) {
-        activeDialog.querySelector('#closeAnalyzerModal, #closeLinksModal, #dupCancelBtn')?.click();
+    if (event.key === 'Escape' && activeDialog?.matches('#analyzerModal, #linksModal')) {
+        activeDialog.querySelector('#closeAnalyzerModal, #closeLinksModal')?.click();
         return;
     }
     if (event.key === 'Tab' && activeDialog) {
@@ -91,6 +98,7 @@ for (const group of document.querySelectorAll('[role="tablist"]')) {
 }
 
 export function showToast(message, type = 'success') {
+    try { requireLearning(); } catch { return; }
     document.getElementById('appToast')?.remove();
     const toast = document.createElement('div');
     toast.id = 'appToast';
@@ -105,21 +113,94 @@ export function showToast(message, type = 'success') {
 
 const panelRequests = new WeakMap();
 
-export async function loadPanel(container, label, read) {
+export async function loadPanel(container, label, read, retry) {
     const request = Symbol();
     panelRequests.set(container, request);
     const message = document.createElement('p');
     message.className = 'panel-state';
     message.setAttribute('role', 'status');
-    message.textContent = `Loading ${label}…`;
+    message.textContent = container.childElementCount ? `Refreshing ${label}…` : `Loading ${label}…`;
+    container.dataset.loadState = 'loading';
+    container.setAttribute('aria-busy', 'true');
     container.replaceChildren(message);
-    try {
-        const result = await read();
-        return panelRequests.get(container) === request ? result : undefined;
-    } catch (error) {
-        if (panelRequests.get(container) === request) {
-            message.textContent = `Could not load ${label}. Reopen this view to try again.`;
-            console.error(`Could not load ${label}:`, error);
-        }
+    const active = () => container.isConnected && panelRequests.get(container) === request;
+    function showRetry(text, target) {
+        target.textContent = text + ' ';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn-ghost';
+        button.textContent = 'Retry';
+        button.addEventListener('click', retry);
+        target.append(button);
     }
+    try {
+        const snapshot = await read();
+        if (!active()) return;
+        container.dataset.loadState = snapshot.state === 'stale' ? 'stale' : snapshot.records.length ? 'ready' : 'empty';
+        if (snapshot.state === 'stale') {
+            const notice = message;
+            showRetry(`Showing the last confirmed snapshot. ${dataMessage(snapshot.error)}`, notice);
+            // Rendering runs in the awaiting caller, then places this status
+            // above the result on the next task.
+            setTimeout(() => { if (active()) container.prepend(notice); }, 0);
+        }
+        return snapshot.records;
+    } catch (error) {
+        if (!active()) return;
+        container.dataset.loadState = navigator.onLine === false ? 'offline' : 'error';
+        showRetry(`Could not load ${label}. ${dataMessage(error)}`, message);
+    } finally {
+        if (active()) container.removeAttribute('aria-busy');
+    }
+}
+
+export async function runDataAction(button, action) {
+    if (button.disabled) return;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    try {
+        await action();
+    } catch (error) {
+        showToast(dataMessage(error), 'error');
+    } finally {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+    }
+}
+
+// A native secondary dialog leaves the underlying dialog and its selection intact.
+export function showReviewDetails(trigger, title, render) {
+    const dialog = document.getElementById('reviewDetailsDialog');
+    if (dialog.open) return;
+    dialog.querySelector('h2').textContent = title;
+    const content = dialog.querySelector('[data-review-details]');
+    content.replaceChildren();
+    render(content);
+    const scroller = trigger.closest('[data-review-options]');
+    const scrollTop = scroller?.scrollTop;
+    dialog.addEventListener('close', () => {
+        if (trigger.isConnected) trigger.focus({ preventScroll: true });
+        if (scroller) scroller.scrollTop = scrollTop;
+    }, { once: true });
+    dialog.showModal();
+}
+
+// Keep the header available while allocating editable rows only on expansion.
+export function lazyLibraryGroup(header, content, render, { expanded = false, tags, onToggle } = {}) {
+    const icon = header.querySelector('.toggle-icon');
+    let rendered = false;
+    function toggle(open) {
+        if (open && !rendered) {
+            render();
+            rendered = true;
+        }
+        content.classList.toggle('hidden', !open);
+        tags?.classList.toggle('hidden', !open);
+        header.setAttribute('aria-expanded', String(open));
+        icon.textContent = open ? '▲' : '▼';
+        onToggle?.(open);
+    }
+    header.setAttribute('data-expand-control', '');
+    header.addEventListener('click', () => toggle(header.getAttribute('aria-expanded') !== 'true'));
+    toggle(expanded);
 }

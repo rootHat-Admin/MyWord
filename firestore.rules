@@ -1,0 +1,128 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function ownerUid() {
+      return 'sYvdVcBIFHdmmAuclfRIUz51MuL2';
+    }
+
+    function isOwner() {
+      return request.auth != null
+        && ownerUid() != 'REPLACE_WITH_OWNER_UID'
+        && request.auth.uid == ownerUid();
+    }
+
+    function text(value, max) {
+      return value is string && value.size() <= max;
+    }
+
+    function identifier(value) {
+      return value is string && value.matches('^[A-Za-z0-9_-]{1,128}$');
+    }
+
+    function tracking(value) {
+      return value is map
+        && value.keys().hasOnly(['groupId', 'count', 'legacy', 'operationId', 'scheduledFor'])
+        && value.keys().hasAll(['groupId', 'count', 'legacy'])
+        && identifier(value.groupId)
+        && value.count is int && value.count >= 0 && value.count <= 9007199254740991
+        && value.legacy is bool
+        && (value.count == 0
+          ? !value.keys().hasAny(['operationId', 'scheduledFor'])
+          : identifier(value.get('operationId', null))
+            && value.get('scheduledFor', '') is string
+            && value.get('scheduledFor', '').matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9][.][0-9]{3}Z$'));
+    }
+
+    function linkAt(links, index) {
+      return links.size() <= index || (
+        text(links[index], 4096) && links[index].matches('^https?://[^/?#\\s@]+([/?#][^\\s]*)?$'));
+    }
+
+    function validLinks(links) {
+      return links is list && links.size() <= 20
+        && linkAt(links, 0) && linkAt(links, 1) && linkAt(links, 2) && linkAt(links, 3)
+        && linkAt(links, 4) && linkAt(links, 5) && linkAt(links, 6) && linkAt(links, 7)
+        && linkAt(links, 8) && linkAt(links, 9) && linkAt(links, 10) && linkAt(links, 11)
+        && linkAt(links, 12) && linkAt(links, 13) && linkAt(links, 14) && linkAt(links, 15)
+        && linkAt(links, 16) && linkAt(links, 17) && linkAt(links, 18) && linkAt(links, 19);
+    }
+
+    function cardSources(sources) {
+      return sources is list && sources.size() <= 11
+        && sources.toSet().hasOnly(['ai', 'youtube', 'website', 'article', 'film', 'game', 'self', 'practice', 'social', 'book', 'other']);
+    }
+
+    function phraseSources(sources) {
+      return sources is list && sources.size() == 1
+        && sources[0] in ['everyday', 'university', 'discussion', 'it', 'ai-cyber', 'academic'];
+    }
+
+    function commonFields() {
+      return ['createdAt', 'createdAtRaw', 'nextReviewDate', 'interval', 'status', 'sources', 'links', 'reviewTracking'];
+    }
+
+    function validNewCommon(data) {
+      return data.keys().hasAll(commonFields())
+        && text(data.createdAt, 32) && data.createdAtRaw is timestamp
+        && data.nextReviewDate is timestamp
+        && data.interval is int && data.interval >= 1 && data.interval <= 365
+        && data.status == 'active' && validLinks(data.links) && tracking(data.reviewTracking);
+    }
+
+    function validNewCard(data) {
+      let fields = ['word', 'translation', 'phraseEn', 'phraseRu', 'phrase', 'dictionaryName'];
+      return data.keys().hasOnly(commonFields().concat(fields)) && data.keys().hasAll(fields)
+        && validNewCommon(data) && cardSources(data.sources)
+        && text(data.dictionaryName, 512) && text(data.word, 16384) && text(data.translation, 16384)
+        && text(data.phraseEn, 16384) && text(data.phraseRu, 16384) && data.phrase == data.phraseEn;
+    }
+
+    function validNewPhrase(data) {
+      return data.keys().hasOnly(commonFields().concat(['english', 'russian']))
+        && validNewCommon(data) && phraseSources(data.sources)
+        && text(data.get('english', null), 16384) && text(data.get('russian', null), 16384);
+    }
+
+    function validScheduleUpdate(previous, data, changed) {
+      return (!changed.hasAny(['nextReviewDate']) || data.get('nextReviewDate', null) is timestamp)
+        && (!changed.hasAny(['reviewTracking']) || (
+          tracking(data.get('reviewTracking', null)) && data.reviewTracking.count > 0
+          && (previous.get('reviewTracking', null) == null || (
+            data.reviewTracking.count >= previous.reviewTracking.count
+            && (previous.reviewTracking.count == 0 || data.reviewTracking.groupId == previous.reviewTracking.groupId)
+            && (!previous.reviewTracking.legacy || data.reviewTracking.legacy)))));
+    }
+
+    function validCardUpdate(previous, data) {
+      let changed = data.diff(previous).affectedKeys();
+      return changed.hasOnly(['word', 'translation', 'phraseEn', 'phraseRu', 'nextReviewDate', 'reviewTracking', 'status', 'learnedAt'])
+        && (!changed.hasAny(['word']) || text(data.get('word', null), 16384))
+        && (!changed.hasAny(['translation']) || text(data.get('translation', null), 16384))
+        && (!changed.hasAny(['phraseEn']) || text(data.get('phraseEn', null), 16384))
+        && (!changed.hasAny(['phraseRu']) || text(data.get('phraseRu', null), 16384))
+        && (!changed.hasAny(['status', 'learnedAt']) ||
+          (data.status == 'finished' && data.get('learnedAt', null) is timestamp))
+        && validScheduleUpdate(previous, data, changed);
+    }
+
+    function validPhraseUpdate(previous, data) {
+      let changed = data.diff(previous).affectedKeys();
+      return changed.hasOnly(['english', 'russian', 'nextReviewDate', 'reviewTracking'])
+        && (!changed.hasAny(['english']) || text(data.get('english', null), 16384))
+        && (!changed.hasAny(['russian']) || text(data.get('russian', null), 16384))
+        && validScheduleUpdate(previous, data, changed);
+    }
+
+    match /cards/{id} {
+      allow get, list, delete: if isOwner();
+      allow create: if isOwner() && validNewCard(request.resource.data);
+      allow update: if isOwner() && validCardUpdate(resource.data, request.resource.data);
+    }
+
+    match /phrases/{id} {
+      allow get, list, delete: if isOwner();
+      allow create: if isOwner() && validNewPhrase(request.resource.data);
+      allow update: if isOwner() && validPhraseUpdate(resource.data, request.resource.data);
+    }
+  }
+}

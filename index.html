@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <link rel="icon" href="favicon.png">
     <title>myWord</title>
@@ -10,6 +11,20 @@
 </head>
 <body class="font-sans antialiased">
 
+<main id="signInScreen" class="auth-panel">
+    <h1>myWord</h1>
+    <p role="status" aria-live="polite">Checking your session…</p>
+    <form method="post" hidden>
+        <label for="ownerEmail">Email</label>
+        <input id="ownerEmail" name="email" type="email" autocomplete="username" required>
+        <label for="ownerPassword">Password</label>
+        <input id="ownerPassword" name="password" type="password" autocomplete="current-password" required>
+        <button type="submit" class="btn-primary" disabled>Sign in</button>
+    </form>
+    <button id="finishSignOut" type="button" class="btn-ghost" hidden>Retry sign-out</button>
+</main>
+
+<div id="privateWorkspace" hidden inert>
 <a class="skip-link" href="#workspace">Skip to content</a>
 <header class="topbar">
     <div class="topbar-inner">
@@ -20,6 +35,7 @@
             <button type="button" data-nav="dictionaries" class="nav-btn">Library</button>
             <button type="button" data-nav="analytics" class="nav-btn">Analytics</button>
             <button type="button" data-nav="settings" class="nav-btn">Settings</button>
+            <button id="signOut" type="button" class="nav-btn">Sign out</button>
         </nav>
     </div>
 </header>
@@ -50,6 +66,7 @@
                 <label class="field-label" for="dictName">Dictionary name</label>
                 <input type="text" id="dictName" placeholder="Dictionary name" class="w-full border rounded-xl p-3 mb-3">
                 <label class="field-label" for="wordsInput">Vocabulary entries</label>
+                <p class="muted text-xs">One record per line. Separate fields with dashes or tabs. Use tabs if a field contains a separator.</p>
                 <textarea id="wordsInput" rows="8" placeholder="Format: English phrase — Русская фраза — English word — перевод слова
 
 Example:
@@ -94,7 +111,7 @@ I need to book a table — Мне нужно забронировать стол
                     <option value="30">30 days</option>
                 </select>
 
-                <button id="saveDictBtn" class="w-full btn-green py-3 rounded-xl text-lg">Save dictionary</button>
+                <button id="saveDictBtn" class="w-full btn-green py-3 rounded-xl text-lg">Preview dictionary import</button>
                 </div></div>
             </div>
 
@@ -105,6 +122,7 @@ I need to book a table — Мне нужно забронировать стол
                 <p class="text-xs text-gray-500 mb-3">Формат: <code class="text-white">english — русский</code></p>
 
                 <label class="field-label" for="phrasesInput">Phrase entries</label>
+                <p class="muted text-xs">One pair per line. Use tabs to preserve dashes inside either phrase.</p>
                 <textarea id="phrasesInput" rows="6" placeholder="How are you? — Как дела?" class="w-full border rounded-xl p-3 mb-3 font-mono text-sm"></textarea>
 
                 </div><div class="create-settings">
@@ -135,7 +153,7 @@ I need to book a table — Мне нужно забронировать стол
                     <option value="30">30 days</option>
                 </select>
 
-                <button id="savePhraseBtn" class="w-full btn-green py-3 rounded-xl text-lg">Save phrases</button>
+                <button id="savePhraseBtn" class="w-full btn-green py-3 rounded-xl text-lg">Preview phrase import</button>
                 <div id="phraseLimitInfo" class="mt-2 text-xs text-center text-gray-500"></div>
                 </div></div>
             </div>
@@ -161,6 +179,7 @@ I need to book a table — Мне нужно забронировать стол
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="7" height="18" rx="1"></rect><rect x="13" y="3" width="7" height="8" rx="1"></rect><rect x="13" y="13" width="7" height="8" rx="1"></rect></svg>
                         </button>
                     </div>
+                    <button id="refreshToday" type="button" class="btn-ghost">Refresh</button>
                     <span id="todayCount" class="text-white border border-[#303030] px-3 py-1 rounded-full text-sm font-bold">0</span>
                 </div>
             </div>
@@ -178,6 +197,7 @@ I need to book a table — Мне нужно забронировать стол
                 <button id="tabLibPhrases" role="tab" aria-controls="libPhrasesContainer" class="tab-btn flex-1 py-2 font-bold">Phrases</button>
             </div>
 
+            <button id="refreshLibrary" type="button" class="btn-ghost">Refresh library</button>
             <div id="libWordsContainer" role="tabpanel" aria-labelledby="tabLibWords">
                 <!-- 🔍 DUPLICATE ANALYZER BUTTON -->
                 <button id="duplicateAnalyzerBtn" class="w-full mb-4 bg-[#222222] hover:bg-[#393939] text-white font-bold py-3 rounded-xl transition flex items-center justify-center gap-2 shadow-lg shadow-[#090909]/20">
@@ -347,6 +367,7 @@ I need to book a table — Мне нужно забронировать стол
                     <h2 id="settingsAboutHeading">About myWord</h2>
                     <span class="app-version" data-app-version></span>
                 </div>
+                <a class="settings-button btn-ghost" href="https://splendorous-treacle-c428ae.netlify.app/" target="_blank" rel="noopener noreferrer">Phrase Trainer</a>
                 <details class="settings-release" open>
                     <summary>What’s new</summary>
                     <h3 id="releaseTitle"></h3>
@@ -388,6 +409,20 @@ I need to book a table — Мне нужно забронировать стол
     </div>
 </div>
 
+<dialog id="importPreview" class="review-limit-dialog import-preview" aria-labelledby="importPreviewTitle">
+    <div>
+        <h2 id="importPreviewTitle">Import preview</h2>
+        <p data-import-destination></p>
+        <p>Check each line before confirming. Replacements change learning text only. New records may require review date confirmation.</p>
+        <p data-import-summary role="status"></p>
+        <ol data-import-rows></ol>
+        <div class="review-limit-actions">
+            <button type="button" class="btn-ghost" data-import-cancel autofocus>Cancel import</button>
+            <button type="button" class="btn-primary" data-import-confirm>Confirm import</button>
+        </div>
+    </div>
+</dialog>
+
 <dialog id="reviewLimitDialog" class="review-limit-dialog" aria-labelledby="reviewLimitTitle" aria-describedby="reviewLimitExplanation">
     <form method="dialog">
         <h2 id="reviewLimitTitle">Review limit reached</h2>
@@ -415,7 +450,7 @@ I need to book a table — Мне нужно забронировать стол
     <p data-review-status role="status"></p>
     <fieldset data-review-options>
         <legend class="sr-only">Choose a review date</legend>
-        <div class="review-date-grid" data-review-date-grid></div>
+        <div class="review-date-months" data-review-date-grid></div>
     </fieldset>
     <div class="review-selection-summary" data-review-summary aria-live="polite"></div>
     <div class="review-limit-actions">
@@ -442,10 +477,26 @@ I need to book a table — Мне нужно забронировать стол
     </div>
 </dialog>
 
+<dialog id="reviewDetailsDialog" class="review-limit-dialog review-details" aria-labelledby="reviewDetailsTitle">
+    <form method="dialog">
+        <div class="review-details-heading">
+            <h2 id="reviewDetailsTitle"></h2>
+            <button type="submit" class="btn-ghost" aria-label="Close dialog">×</button>
+        </div>
+        <div data-review-details></div>
+        <div class="review-limit-actions">
+            <button type="submit" class="btn-ghost" autofocus>Close</button>
+        </div>
+    </form>
+</dialog>
+
+</div>
+
 <script type="importmap">
 {
     "imports": {
         "firebase/app": "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js",
+        "firebase/auth": "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js",
         "firebase/firestore": "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js"
     }
 }
@@ -463,84 +514,6 @@ I need to book a table — Мне нужно забронировать стол
     };
 </script>
 
-<script type="module" src="db.js"></script>
-<script type="module" src="app.js"></script>
-<script type="module" src="phrases.js"></script>
-<script type="module" src="analytics-extra.js"></script>
-<!-- ADMIN PANEL -->
-<footer class="workspace-footer"><details><summary>Management links</summary>
-    <div class="bg-black border border-[#222222] rounded-2xl overflow-hidden">
-        <div class=" bg-[#222222] px-5 py-3 border-b border-[#222222]">
-            <h3 class="text-white font-bold flex items-center gap-2">
-                <span>🛠️</span> Admin Panel
-                <span class="text-xs bg-[#222222] px-2 py-0.5 rounded-full ml-2 text-gray-400 border border-[#333333]">Tech Services</span>
-            </h3>
-        </div>
-        <div class="p-4 space-y-3">
-            <p class="text-xs text-gray-400 mb-2 border-l-2 border-[#303030] pl-3">
-                🔧 Database, hosting and bot tools
-            </p>
-
-            <a href="https://splendorous-treacle-c428ae.netlify.app/" 
-               target="_blank" 
-               class="flex items-center gap-3 p-3 bg-[#222222] rounded-xl hover:bg-[#222222] transition group border border-[#303030]">
-                <div class="w-10 h-10 bg-[#222222] rounded-xl flex items-center justify-center text-xl group-hover:scale-110 transition">🎯</div>
-                <div class="flex-1">
-                    <div class="font-bold text-gray-200">Phrase Trainer</div>
-                    <div class="text-xs text-gray-400">Word Trainer Pro — build sentences from words</div>
-                </div>
-                <div class="text-gray-500">↗</div>
-            </a>
-
-            <a href="https://console.firebase.google.com/project/srs-trainer/firestore/databases/-default-/data" 
-               target="_blank" 
-               class="flex items-center gap-3 p-3 bg-white/5 rounded-xl hover:bg-white/10 transition group border border-white/10">
-                <div class="w-10 h-10 bg-white/10 rounded-xl flex items-center justify-center text-xl group-hover:scale-110 transition">🔥</div>
-                <div class="flex-1">
-                    <div class="font-bold text-gray-200">Firebase Firestore</div>
-                    <div class="text-xs text-gray-400">Database — all words and dictionaries</div>
-                </div>
-                <div class="text-gray-500">↗</div>
-            </a>
-
-            <a href="https://console.firebase.google.com/project/srs-trainer/firestore/databases/-default-/security/rules" 
-               target="_blank" 
-               class="flex items-center gap-3 p-3 bg-[#222222] rounded-xl hover:bg-[#222222] transition group border border-[#303030]">
-                <div class="w-10 h-10 bg-[#222222] rounded-xl flex items-center justify-center text-xl group-hover:scale-110 transition">🛡️</div>
-                <div class="flex-1">
-                    <div class="font-bold text-gray-200">Firebase Rules</div>
-                    <div class="text-xs text-gray-400">Security rules — read/write permissions</div>
-                </div>
-                <div class="text-gray-500">↗</div>
-            </a>
-
-            <a href="https://app.netlify.com/projects/effervescent-eclair-dbd8bc/overview" 
-               target="_blank" 
-               class="flex items-center gap-3 p-3 bg-white/5 rounded-xl hover:bg-white/10 transition group border border-white/10">
-                <div class="w-10 h-10 bg-white/10 rounded-xl flex items-center justify-center text-xl group-hover:scale-110 transition">🚀</div>
-                <div class="flex-1">
-                    <div class="font-bold text-gray-200">Netlify</div>
-                    <div class="text-xs text-gray-400">Hosting — deploy and domain management</div>
-                </div>
-                <div class="text-gray-500">↗</div>
-            </a>
-
-            <a href="https://dashboard.render.com/web/srv-d8klcltdt1ts73a6ur1g/logs?t=app&r=1h" 
-               target="_blank" 
-               class="flex items-center gap-3 p-3 bg-[#222222] rounded-xl hover:bg-[#222222] transition group border border-[#303030]">
-                <div class="w-10 h-10 bg-[#222222] rounded-xl flex items-center justify-center text-xl group-hover:scale-110 transition">🤖</div>
-                <div class="flex-1">
-                    <div class="font-bold text-gray-200">Render (Telegram Bot)</div>
-                    <div class="text-xs text-gray-400">Bot logs — check Telegram bot status</div>
-                </div>
-                <div class="text-gray-500">↗</div>
-            </a>
-        </div>
-        <div class="bg-[#0a0a0a] px-5 py-2 border-t border-[#222222] text-xs text-gray-500 flex justify-between">
-            <span>Management links</span>
-            <span>Opens in a new tab</span>
-        </div>
-    </div>
-</details></footer>
+<script type="module" src="auth.js"></script>
 </body>
 </html>

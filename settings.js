@@ -1,14 +1,14 @@
 import { getPreferences, savePreferences, resetPreferences } from './preferences.js';
 import { englishVoices, speechAvailable, speakPhrase } from './phrases.js';
 
-export const APP_VERSION = '3.9';
+export const APP_VERSION = '3.10';
 
 const release = {
-    date: '2026-11-26',
-    title: 'Smart Review Scheduler',
+    date: '2026-12-03',
+    title: 'Smart Scheduler and Review Tracking',
     changes: [
-        'Vocabulary and phrase tables each have their own recommended daily capacity.',
-        'When a date is over capacity, see the scheduled tables and choose the next available date or keep your original choice.'
+        'Browse recommended dates by month and preview scheduled groups.',
+        'Today shows group age and recorded repetitions. Counts for older groups start when tracking begins.'
     ]
 };
 

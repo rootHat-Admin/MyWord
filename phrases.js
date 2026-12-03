@@ -1,17 +1,17 @@
-import { approveReviewDate, postponeReviewGroup, runReviewAction } from './review-scheduler.js';
+import { DataConflict } from './data-sync.js';
+import { onLearningRevoked } from './learning-session.js';
+import { runImport } from './import-ui.js';
+import { escapeHtml as esc } from './security-render.js';
+import { phraseGroupLabel, groupReviewMembers, reviewGroupState, ReviewConflict } from './review-groups.js';
+import { appendReviewMetadata } from './review-meta.js';
+import { postponeReviewGroup } from './review-scheduler.js';
 import { getPreferences } from './preferences.js';
-import { loadPanel, showToast } from './ui.js';
+import { lazyLibraryGroup, loadPanel, runDataAction, showToast } from './ui.js';
 // phrases.js — модуль фраз для v3.0
 import {
-    createPhrases, getTodayPhrases,
-    getAllPhrases, updatePhrase, deletePhrase
+    dueRecords, readLearningCollection, updatePhrase, deleteDocsBatch
 } from './db.js';
 // 🚀 v3.1: прямых обращений к Firestore здесь больше нет — всё через db.js (кэш + обновление кэша при записи)
-
-function esc(str) {
-    if (!str) return '';
-    return String(str).replace(/[&<>"]/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
-}
 
 // ===== TTS (Web Speech API) — бесплатная озвучка, спокойный мужской голос =====
 export function speechAvailable() {
@@ -70,10 +70,7 @@ if (tabTodayWords && tabTodayPhrases) {
         todayWordsContainer.classList.remove('hidden');
         todayPhrasesContainer.classList.add('hidden');
         if (todayTitle) todayTitle.textContent = "📅 Today's Words";
-        // Возвращаем счётчик на количество слов
-        if (typeof window.updateTodayCount === 'function') {
-            window.updateTodayCount('words');
-        }
+
     });
     tabTodayPhrases.addEventListener('click', async () => {
         tabTodayPhrases.classList.add('active');
@@ -175,74 +172,41 @@ function setPhraseDate() {
 const createPhraseDate = document.getElementById('createPhraseDate');
 if (createPhraseDate) createPhraseDate.value = setPhraseDate();
 
-// ===== СОЗДАНИЕ ФРАЗ =====
-const savePhraseBtn = document.getElementById('savePhraseBtn');
-if (savePhraseBtn) {
-    savePhraseBtn.addEventListener('click', async function() {
-        if (this.disabled) return;
-        
-        const text = document.getElementById('phrasesInput').value;
-        const interval = parseInt(document.getElementById('phraseIntervalSelect').value) || 1;
-        
-        // 🚨 ВАЛИДАЦИЯ ТЕГА
-        if (!selectedPhraseSource) {
-            showToast('⚠️ Пожалуйста, выберите категорию (Phrase source)!', 'warning');
-            // Подсветим красным блок с тегами
-            const sourceBlock = document.querySelector('.phrase-source-btn').parentElement;
-            sourceBlock.style.border = '1px solid #ef4444';
-            sourceBlock.style.borderRadius = '8px';
-            sourceBlock.style.padding = '4px';
-            setTimeout(() => {
-                sourceBlock.style.border = 'none';
-                sourceBlock.style.padding = '0';
-            }, 2000);
-            return;
-        }
-
-        if (!text.trim()) { alert('Введи фразы'); return; }
-        
-        this.disabled = true;
-        const originalText = this.textContent;
-        this.textContent = '⏳ Saving...';
-        
-        try {
-            const dateVal = document.getElementById('createPhraseDate').value;
-            // Передаём массив с одним выбранным тегом
-            const res = await runReviewAction(() => createPhrases(text, interval, [selectedPhraseSource], [], dateVal, {
-                approveReviewDate: (date, records, persist) => approveReviewDate('phrases', date, records, persist)
-            }));
-            if (res === null) return;
-            
-            let msg = `Created ${res.created} phrase(s)`;
-            if (res.skipped > 0) msg += ` (${res.skipped} skipped — invalid or duplicate)`;
-            showToast(msg, 'success');
-            
-            document.getElementById('phrasesInput').value = '';
-            selectedPhraseSource = null; // Сбрасываем
-            
-            document.querySelectorAll('.phrase-source-btn').forEach(b => {
-                b.setAttribute('aria-pressed', 'false');
-                b.classList.remove('btn-green'); 
-                b.classList.add('btn-ghost');
-            });
-            if (createPhraseDate) createPhraseDate.value = setPhraseDate();
-        } catch (e) {
-            showToast(e.message, 'error');
-        } finally {
-            this.disabled = false;
-            this.textContent = originalText;
-        }
+document.getElementById('savePhraseBtn').addEventListener('click', async function() {
+    const input = document.getElementById('phrasesInput');
+    const date = document.getElementById('createPhraseDate');
+    const result = await runImport('phrases', this, {
+        interval: Number(document.getElementById('phraseIntervalSelect').value),
+        sources: selectedPhraseSource ? [selectedPhraseSource] : [],
+        links: [],
+        createDate: date.value
+    }, input.value);
+    if (!result) return;
+    input.value = result.remaining;
+    if (result.remaining) return;
+    selectedPhraseSource = null;
+    document.querySelectorAll('.phrase-source-btn').forEach(button => {
+        button.setAttribute('aria-pressed', 'false');
+        button.classList.remove('btn-green');
+        button.classList.add('btn-ghost');
     });
-}
+    date.value = setPhraseDate();
+});
 
 // ===== ЗАГРУЗКА ФРАЗ НА СЕГОДНЯ =====
 // ===== ЗАГРУЗКА ФРАЗ НА СЕГОДНЯ (С ГРУППИРОВКОЙ ПО ДАТЕ) =====
-async function loadTodayPhrases() {
+export async function loadTodayPhrases(force = false) {
     const container = document.getElementById('todayPhrasesContainer');
     if (!container) return;
 
-    const phrases = await loadPanel(container, 'due phrases', getTodayPhrases);
-    if (!phrases) return;
+    const counter = document.getElementById('todayCount');
+    if (tabTodayPhrases.classList.contains('active')) counter.textContent = '—';
+    const all = await loadPanel(container, 'due phrases',
+        () => readLearningCollection('phrases', { force }), () => loadTodayPhrases(true));
+    if (!all) return;
+    const phrases = dueRecords(all);
+    const members = groupReviewMembers('phrases', all);
+    const tracking = new Map();
 
     // Обновляем счётчик в шапке
     const countEl = document.getElementById('todayCount');
@@ -256,7 +220,7 @@ async function loadTodayPhrases() {
     container.innerHTML = '';
 
     // ===== ГРУППИРУЕМ ПО ДАТЕ СОЗДАНИЯ (как словари в словах) =====
-    const grouped = {};
+    const grouped = Object.create(null);
     for (const ph of phrases) {
         // Берём дату из createdAt (формат ДД.ММ.ГГ:ЧЧ.ММ.СС) — первые 8 символов
         const dateKey = ph.createdAt ? ph.createdAt.slice(0, 8) : 'Без даты';
@@ -304,16 +268,25 @@ async function loadTodayPhrases() {
         topRow.className = 'flex flex-wrap justify-between items-center gap-2 mb-2';
         topRow.innerHTML = `
             <div>
-                <span class="text-white font-bold text-lg">📘 ${dateKey} (${datePhrases.length})</span>
-                <span class="text-white/50 text-sm ml-2">✅ <span class="phrase-checked-count-${dateKey.replace(/\./g, '')}">0</span></span>
-                ${sourcesDisplay ? `<div class="text-white/50 text-[10px] mt-1 flex flex-wrap gap-1">📌 ${sourcesDisplay}</div>` : ''}
+                <span class="text-white font-bold text-lg">📘 ${esc(dateKey)}</span>
+                <span class="text-white/70 text-sm ml-2">(${datePhrases.length})</span>
+                <span class="text-white/50 text-sm ml-2">✅ <span class="phrase-checked-count">0</span></span>
+                ${sourcesDisplay ? `<div class="text-white/50 text-[10px] mt-1 flex flex-wrap gap-1" data-phrase-sources></div>` : ''}
             </div>
             <div class="flex gap-2 flex-wrap">
-                <button class="copy-phrases-btn bg-[#222222] hover:bg-[#393939] text-white font-bold py-1.5 px-3 rounded-lg transition text-sm" data-date="${dateKey}">📋 Copy Phrases</button>
-                <button class="study-phrases-btn bg-[#222222] hover:bg-[#393939] text-white font-bold py-1.5 px-3 rounded-lg transition text-sm" data-date="${dateKey}">📖 To Study</button>
-                <button class="close-phrases-btn bg-green-500 hover:bg-green-600 text-white font-bold py-1.5 px-4 rounded-lg transition text-sm" data-date="${dateKey}">Delete selected phrases</button>
+                <button class="copy-phrases-btn bg-[#222222] hover:bg-[#393939] text-white font-bold py-1.5 px-3 rounded-lg transition text-sm" data-date="${esc(dateKey)}">📋 Copy Phrases</button>
+                <button class="study-phrases-btn bg-[#222222] hover:bg-[#393939] text-white font-bold py-1.5 px-3 rounded-lg transition text-sm" data-date="${esc(dateKey)}">📖 To Study</button>
+                <button class="close-phrases-btn bg-green-500 hover:bg-green-600 text-white font-bold py-1.5 px-4 rounded-lg transition text-sm" data-date="${esc(dateKey)}">Delete selected phrases</button>
             </div>
         `;
+        const sourceSummary = topRow.querySelector('[data-phrase-sources]');
+        if (sourceSummary) sourceSummary.textContent = '📌 ' + sourcesDisplay;
+        const groupMembers = members.get(dateKey) ?? datePhrases;
+        const state = reviewGroupState(groupMembers);
+        tracking.set(dateKey, state);
+        const sources = new Set(groupMembers.flatMap(record => Array.isArray(record.sources) ? record.sources : [])
+            .filter(source => typeof source === 'string'));
+        appendReviewMetadata(topRow.firstElementChild.firstElementChild, groupMembers, phraseGroupLabel(dateKey, sources), state);
         headerDiv.appendChild(topRow);
 
         // ===== INTERVALS ROW =====
@@ -321,16 +294,16 @@ async function loadTodayPhrases() {
         bottomRow.className = 'flex items-center gap-1 flex-wrap bg-white/10 rounded-lg p-2';
         bottomRow.innerHTML = `
             <span class="text-white text-xs font-medium mr-1">📌</span>
-            <button data-interval="1" data-date="${dateKey}" class="phrase-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">1d</button>
-            <button data-interval="3" data-date="${dateKey}" class="phrase-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">3d</button>
-            <button data-interval="7" data-date="${dateKey}" class="phrase-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">7d</button>
-            <button data-interval="14" data-date="${dateKey}" class="phrase-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">14d</button>
-            <button data-interval="30" data-date="${dateKey}" class="phrase-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">30d</button>
-            <button data-interval="60" data-date="${dateKey}" class="phrase-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">60d</button>
+            <button data-interval="1" data-date="${esc(dateKey)}" class="phrase-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">1d</button>
+            <button data-interval="3" data-date="${esc(dateKey)}" class="phrase-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">3d</button>
+            <button data-interval="7" data-date="${esc(dateKey)}" class="phrase-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">7d</button>
+            <button data-interval="14" data-date="${esc(dateKey)}" class="phrase-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">14d</button>
+            <button data-interval="30" data-date="${esc(dateKey)}" class="phrase-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">30d</button>
+            <button data-interval="60" data-date="${esc(dateKey)}" class="phrase-interval-btn bg-white/20 hover:bg-white/40 text-white font-medium py-0.5 px-2 rounded text-xs transition">60d</button>
             <div class="flex items-center gap-0.5 bg-white/10 rounded px-1.5 py-0.5">
                 <span class="text-white/80 text-xs">⚡</span>
-                <input type="number" class="phrase-custom-interval-${dateKey.replace(/\./g, '')} w-10 bg-white/20 text-white placeholder-white/50 rounded px-1 py-0.5 text-xs text-center border-0 focus:outline-none" min="1" value="7">
-                <button data-date="${dateKey}" class="phrase-custom-btn bg-[#222222] hover:bg-[#393939] text-white font-bold py-0.5 px-2 rounded text-xs transition">OK</button>
+                <input type="number" class="phrase-custom-interval w-10 bg-white/20 text-white placeholder-white/50 rounded px-1 py-0.5 text-xs text-center border-0 focus:outline-none" min="1" value="7">
+                <button data-date="${esc(dateKey)}" class="phrase-custom-btn bg-[#222222] hover:bg-[#393939] text-white font-bold py-0.5 px-2 rounded text-xs transition">OK</button>
             </div>
         `;
         headerDiv.appendChild(bottomRow);
@@ -354,15 +327,15 @@ async function loadTodayPhrases() {
             row.innerHTML = `
                 <div class="col-span-1 text-center text-[11px] font-bold text-[#e5e5e5]">${i + 1}</div>
                 <div class="col-span-1 text-center">
-                    <input type="checkbox" aria-label="Select ${esc(ph.english)}" class="phrase-cb w-4 h-4 accent-green rounded" data-id="${ph.id}" data-date="${dateKey}">
+                    <input type="checkbox" aria-label="Select ${esc(ph.english)}" class="phrase-cb w-4 h-4 accent-green rounded" data-id="${esc(ph.id)}" data-date="${esc(dateKey)}">
                 </div>
                 <div class="col-span-4 text-[#e5e5e5] text-sm truncate phrase-clickable cursor-pointer hover:text-[#e5e5e5] transition" 
-                     data-phrase-id="${ph.id}"
+                     data-phrase-id="${esc(ph.id)}"
                      data-english="${esc(ph.english)}" 
                      data-russian="${esc(ph.russian)}"
                      title="Click to see full phrase">${esc(truncate(ph.english, 22))}</div>
                 <div class="col-span-4 text-gray-300 text-sm truncate phrase-clickable cursor-pointer hover:text-white transition"
-                     data-phrase-id="${ph.id}"
+                     data-phrase-id="${esc(ph.id)}"
                      data-english="${esc(ph.english)}" 
                      data-russian="${esc(ph.russian)}"
                      title="Click to see full translation">${esc(truncate(ph.russian, 22))}</div>
@@ -383,9 +356,9 @@ async function loadTodayPhrases() {
     container.querySelectorAll('.phrase-cb').forEach(cb => {
         cb.addEventListener('change', function() {
             const date = this.dataset.date;
-            const listEl = container.querySelector(`[data-date-list="${date}"]`);
+            const listEl = container.querySelector(`[data-date-list="${CSS.escape(date)}"]`);
             const count = listEl ? listEl.querySelectorAll('.phrase-cb:checked').length : 0;
-            const countSpan = container.querySelector(`[class*="phrase-checked-count-${date.replace(/\./g, '')}"]`);
+            const countSpan = container.querySelector(`[data-phrase-date="${CSS.escape(date)}"] .phrase-checked-count`);
             if (countSpan) countSpan.textContent = count;
         });
     });
@@ -422,7 +395,7 @@ async function loadTodayPhrases() {
     container.querySelectorAll('.copy-phrases-btn').forEach(btn => {
         btn.addEventListener('click', async function() {
             const date = this.dataset.date;
-            const listEl = container.querySelector(`[data-date-list="${date}"]`);
+            const listEl = container.querySelector(`[data-date-list="${CSS.escape(date)}"]`);
             const rows = listEl.querySelectorAll('.phrase-clickable[data-english]');
             const seen = new Set();
             const lines = [];
@@ -451,7 +424,7 @@ async function loadTodayPhrases() {
     container.querySelectorAll('.study-phrases-btn').forEach(btn => {
         btn.addEventListener('click', function() {
             const date = this.dataset.date;
-            const listEl = container.querySelector(`[data-date-list="${date}"]`);
+            const listEl = container.querySelector(`[data-date-list="${CSS.escape(date)}"]`);
             const rows = listEl.querySelectorAll('.phrase-clickable[data-english]');
             const seen = new Set();
             const list = [];
@@ -473,16 +446,17 @@ async function loadTodayPhrases() {
     container.querySelectorAll('.close-phrases-btn').forEach(btn => {
         btn.addEventListener('click', async function() {
             const date = this.dataset.date;
-            const listEl = container.querySelector(`[data-date-list="${date}"]`);
+            const listEl = container.querySelector(`[data-date-list="${CSS.escape(date)}"]`);
             const checked = listEl.querySelectorAll('.phrase-cb:checked');
             if (checked.length === 0) { alert('⚠️ Ничего не отмечено в этом блоке'); return; }
             if (!confirm(`✅ Выучено ${checked.length} фраз за ${date} — удалить навсегда?`)) return;
-            const promises = [];
-            checked.forEach(cb => promises.push(deletePhrase(cb.dataset.id))); // db.js сам уберёт фразу из кэша
-            await Promise.all(promises);
-            showToast(`Deleted ${checked.length} learned phrase(s)`, 'success');
-            loadTodayPhrases();
-            updatePhraseAnalytics();
+            await runDataAction(this, async () => {
+                const ids = new Set([...checked].map(box => box.dataset.id));
+                const count = await deleteDocsBatch(phrases.filter(record => ids.has(record.id))
+                    .map(({ id, ...expected }) => ({ coll: 'phrases', id, expected })));
+                showToast(`Removed ${count} selected phrase(s).`, 'success');
+                loadTodayPhrases();
+            });
         });
     });
 
@@ -490,7 +464,7 @@ async function loadTodayPhrases() {
         button.addEventListener('click', async () => {
             const date = button.dataset.date;
             const input = button.classList.contains('phrase-custom-btn')
-                ? container.querySelector(`.phrase-custom-interval-${date.replace(/\./g, '')}`) : null;
+                ? button.closest('[data-phrase-date]').querySelector('.phrase-custom-interval') : null;
             const days = parseInt(input ? input.value : button.dataset.interval, 10);
             if (!days || days < 1 || days > 365) {
                 showToast('Enter an interval from 1 to 365 days.', 'warning');
@@ -499,13 +473,14 @@ async function loadTodayPhrases() {
             }
             const records = grouped[date];
             try {
-                const result = await postponeReviewGroup('phrases', records, days);
+                const result = await postponeReviewGroup('phrases', records, days, tracking.get(date));
                 if (!result) return;
                 const complete = result.changed === records.length;
                 showToast(`Postponed ${result.changed} of ${records.length} phrases to ${result.dateLabel}.`, complete ? 'success' : 'warning');
                 loadTodayPhrases();
             } catch (error) {
                 showToast(error.message, 'error');
+                if (error instanceof ReviewConflict || error instanceof DataConflict) loadTodayPhrases(true);
             }
         });
     });
@@ -689,20 +664,12 @@ function showPhraseModal(english, russian, phraseId) {
             return;
         }
 
-        try {
-            // Импортируем updatePhrase динамически
-            const { updatePhrase } = await import('./db.js');
-            await updatePhrase(phraseId, {
-                english: newEn,
-                russian: newRu
-            });
+        await runDataAction(saveBtn, async () => {
+            await updatePhrase(phraseId, { english: newEn, russian: newRu }, { english, russian });
             showToast('Phrase saved', 'success');
             modal.remove();
             loadTodayPhrases();
-        } catch (e) {
-            console.error('Ошибка сохранения:', e);
-            showToast('Failed to save', 'error');
-        }
+        });
     });
 }
 
@@ -736,10 +703,15 @@ async function copyToClipboard(text) {
 
 // ===== LIBRARY: ФРАЗЫ =====
 // ===== LIBRARY: ФРАЗЫ (как словари — по датам) =====
-async function loadLibraryPhrases() {
+const expandedPhraseGroups = new Set();
+onLearningRevoked(() => expandedPhraseGroups.clear());
+
+export async function loadLibraryPhrases(force = false) {
     const container = document.getElementById('phrasesList');
     if (!container) return;
-    const phrases = await loadPanel(container, 'phrases', getAllPhrases);
+    if (container.querySelector('[data-unsaved]')) return;
+    const phrases = await loadPanel(container, 'phrases',
+        () => readLearningCollection('phrases', { force }), () => loadLibraryPhrases(true));
     if (!phrases) return;
 
     if (phrases.length === 0) {
@@ -748,7 +720,7 @@ async function loadLibraryPhrases() {
     }
 
     // 📌 Группировка ПО ДАТЕ СОЗДАНИЯ (не по тегам!)
-    const byDate = {};
+    const byDate = Object.create(null);
     phrases.forEach(ph => {
         const dateKey = ph.createdAt ? ph.createdAt.slice(0, 8) : 'Unknown';
         if (!byDate[dateKey]) byDate[dateKey] = [];
@@ -774,7 +746,8 @@ async function loadLibraryPhrases() {
         'academic': '📚 Academic English'
     };
 
-    container.innerHTML = '';
+    const fragment = document.createDocumentFragment();
+    for (const key of expandedPhraseGroups) if (!byDate[key]) expandedPhraseGroups.delete(key);
 
     for (const dateKey of sortedDates) {
         const datePhrases = byDate[dateKey];
@@ -797,7 +770,7 @@ async function loadLibraryPhrases() {
         block.innerHTML = `
             <div class="flex justify-between items-center p-4 bg-[#111111] hover:bg-[#1a1a1a] cursor-pointer transition phrase-block-toggle">
                 <div class="flex items-center gap-3 flex-wrap">
-                    <span class="font-bold text-lg text-[#e5e5e5]">📅 ${dateKey}</span>
+                    <span class="font-bold text-lg text-[#e5e5e5]">📅 ${esc(dateKey)}</span>
                     <span class="text-xs bg-[#222222]/30 text-[#e5e5e5] px-2 py-0.5 rounded-full border border-[#303030]/30">${datePhrases.length} phrase${datePhrases.length > 1 ? 's' : ''}</span>
                 </div>
                 <span class="toggle-icon text-gray-400">▼</span>
@@ -805,7 +778,7 @@ async function loadLibraryPhrases() {
 
             <!-- ТЕГИ СВЕРХУ (видны когда раскрыто) -->
             <div class="tags-row hidden px-4 py-2 border-t border-[#303030] bg-[#0a0a0a]">
-                ${sourcesDisplay ? `<div class="text-xs text-gray-400 flex flex-wrap gap-2"><b>Tegs:</b> ${sourcesDisplay}</div>` : '<div class="text-xs text-gray-500">📌 No sources</div>'}
+                ${sourcesDisplay ? `<div class="text-xs text-gray-400 flex flex-wrap gap-2"><b>Tags:</b> <span data-phrase-sources></span></div>` : '<div class="text-xs text-gray-500">📌 No sources</div>'}
             </div>
 
             <div class="dict-content hidden border-t border-[#303030] p-3">
@@ -826,69 +799,71 @@ async function loadLibraryPhrases() {
             </div>
         `;
 
-        const tbody = block.querySelector('tbody');
+        const sourceSummary = block.querySelector('[data-phrase-sources]');
+        if (sourceSummary) sourceSummary.textContent = sourcesDisplay;
+        lazyLibraryGroup(block.querySelector('.phrase-block-toggle'), block.querySelector('.dict-content'), () => {
+            const tbody = block.querySelector('tbody');
 
-        datePhrases.forEach((ph, i) => {
-            const time = ph.createdAt ? ph.createdAt.slice(9) : '—';
-            const row = tbody.insertRow();
-            row.className = 'border-b border-[#303030] hover:bg-[#111111] transition';
-            row.innerHTML = `
-                <td class="p-2 text-xs text-gray-500">${i + 1}</td>
-                <td class="p-2"><input class="edit-phrase w-full p-1 border border-[#303030] rounded text-sm bg-[#111111] text-[#e5e5e5] focus:border-[#737373] transition" data-field="english" value="${esc(ph.english)}"></td>
-                <td class="p-2"><input class="edit-phrase w-full p-1 border border-[#303030] rounded text-sm bg-[#111111] text-gray-300 focus:border-[#737373] transition" data-field="russian" value="${esc(ph.russian)}"></td>
-                <td class="p-2 text-xs text-gray-500">${time}</td>
-                <td class="p-2 whitespace-nowrap">
-                    <button data-id="${ph.id}" aria-label="Save phrase edits" class="save-phrase-lib-btn text-white hover:text-gray-300 mr-2 transition">💾</button>
-                    <button data-id="${ph.id}" aria-label="Delete phrase" class="delete-phrase-lib-btn text-red-400 hover:text-red-300 transition">🗑</button>
-                </td>
-            `;
-        });
-
-        // Toggle раскрытие (клик по шапке ИЛИ по строке тегов)
-        const header = block.querySelector('.phrase-block-toggle');
-        const tagsRow = block.querySelector('.tags-row');
-        const content = block.querySelector('.dict-content');
-        const icon = block.querySelector('.toggle-icon');
-
-        const toggle = () => {
-            content.classList.toggle('hidden');
-            tagsRow.classList.toggle('hidden');
-            icon.textContent = content.classList.contains('hidden') ? '▼' : '▲';
-            header.setAttribute('aria-expanded', String(!content.classList.contains('hidden')));
-        };
-
-        header.setAttribute('data-expand-control', '');
-        header.setAttribute('aria-expanded', String(!content.classList.contains('hidden')));
-        header.addEventListener('click', toggle);
-
-        // Save
-        tbody.querySelectorAll('.save-phrase-lib-btn').forEach(b => b.addEventListener('click', async (e) => {
-            e.stopPropagation();
-            const row = b.closest('tr');
-            const updates = {};
-            row.querySelectorAll('.edit-phrase').forEach(inp => {
-                updates[inp.dataset.field] = inp.value;
+            datePhrases.forEach((ph, i) => {
+                const time = ph.createdAt ? ph.createdAt.slice(9) : '—';
+                const row = tbody.insertRow();
+                row.className = 'border-b border-[#303030] hover:bg-[#111111] transition';
+                row.innerHTML = `
+                    <td class="p-2 text-xs text-gray-500">${i + 1}</td>
+                    <td class="p-2"><input class="edit-phrase w-full p-1 border border-[#303030] rounded text-sm bg-[#111111] text-[#e5e5e5] focus:border-[#737373] transition" data-field="english" value="${esc(ph.english)}"></td>
+                    <td class="p-2"><input class="edit-phrase w-full p-1 border border-[#303030] rounded text-sm bg-[#111111] text-gray-300 focus:border-[#737373] transition" data-field="russian" value="${esc(ph.russian)}"></td>
+                    <td class="p-2 text-xs text-gray-500">${esc(time)}</td>
+                    <td class="p-2 whitespace-nowrap">
+                        <button data-id="${esc(ph.id)}" aria-label="Save phrase edits" class="save-phrase-lib-btn text-white hover:text-gray-300 mr-2 transition">💾</button>
+                        <button data-id="${esc(ph.id)}" aria-label="Delete phrase" class="delete-phrase-lib-btn text-red-400 hover:text-red-300 transition">🗑</button>
+                    </td>
+                `;
             });
-            try {
-                await updatePhrase(b.dataset.id, updates);
-                showToast('Phrase saved', 'success');
-            } catch (err) {
-                console.error(err);
-                showToast('Failed to save', 'error');
-            }
-        }));
 
-        // Delete
-        tbody.querySelectorAll('.delete-phrase-lib-btn').forEach(b => b.addEventListener('click', async (e) => {
-            e.stopPropagation();
-            if (!confirm('🗑️ Delete phrase permanently?')) return;
-            await deletePhrase(b.dataset.id);
-            showToast('Phrase deleted', 'success');
-            loadLibraryPhrases();
-            updatePhraseAnalytics();
-        }));
+            const byId = new Map(datePhrases.map(record => [record.id, record]));
+            tbody.querySelectorAll('.edit-phrase').forEach(input => {
+                const field = input.dataset.field;
+                const id = input.closest('tr').querySelector('.save-phrase-lib-btn').dataset.id;
+                input.addEventListener('input', () => input.toggleAttribute('data-unsaved', input.value !== (byId.get(id)[field] ?? '')));
+            });
 
-        container.appendChild(block);
+            tbody.querySelectorAll('.save-phrase-lib-btn').forEach(button => button.addEventListener('click', async event => {
+                event.stopPropagation();
+                const record = byId.get(button.dataset.id);
+                const inputs = [...button.closest('tr').querySelectorAll('.edit-phrase')];
+                const fields = Object.fromEntries(inputs.filter(input => input.hasAttribute('data-unsaved'))
+                    .map(input => [input.dataset.field, input.value]));
+                if (!Object.keys(fields).length) return;
+                await runDataAction(button, async () => {
+                    const expected = Object.fromEntries(Object.keys(fields).map(field => [field, record[field]]));
+                    await updatePhrase(button.dataset.id, fields, expected);
+                    // Keep the cache snapshot and this rendered baseline independent.
+                    byId.set(record.id, { ...record, ...fields });
+                    inputs.forEach(input => input.dispatchEvent(new Event('input')));
+                    showToast('Phrase saved', 'success');
+                });
+            }));
+
+            tbody.querySelectorAll('.delete-phrase-lib-btn').forEach(button => button.addEventListener('click', async event => {
+                event.stopPropagation();
+                if (!confirm('🗑️ Delete phrase permanently?')) return;
+                await runDataAction(button, async () => {
+                    const { id, ...expected } = byId.get(button.dataset.id);
+                    await deleteDocsBatch([{ coll: 'phrases', id, expected }]);
+                    button.closest('tr').remove();
+                    showToast('Phrase deleted', 'success');
+                    loadLibraryPhrases();
+                });
+            }));
+
+        }, { expanded: expandedPhraseGroups.has(dateKey), tags: block.querySelector('.tags-row'), onToggle: open => {
+            if (open) expandedPhraseGroups.add(dateKey);
+            else expandedPhraseGroups.delete(dateKey);
+        } });
+        fragment.append(block);
     }
+    container.replaceChildren(fragment);
 }
 
+
+onLearningRevoked(() => { selectedPhraseSource = null; });

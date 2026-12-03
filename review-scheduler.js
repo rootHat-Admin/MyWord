@@ -1,17 +1,18 @@
-import { postponeCard, postponePhrase, readReviewSchedule, reviewDateAfter } from './db.js';
+import { onLearningRevoked } from './learning-session.js';
+import { DataConflict } from './data-sync.js';
+import { showReviewDetails } from './ui.js';
+import { phraseGroupLabel, reviewGroupKey, ReviewConflict } from './review-groups.js';
+import { addCalendarMonths, calendarDay } from './review-calendar.js';
+import { newReviewOperationId, readReviewSchedule, rescheduleTrackedGroup, reviewDateAfter } from './db.js';
 
 const categories = {
     cards: { label: 'Vocabulary', limit: 2 },
     phrases: { label: 'Phrases', limit: 2 }
 };
-const formatReviewDate = date => date.toLocaleDateString('en', { dateStyle: 'full' });
+const reviewDateFormat = new Intl.DateTimeFormat('en', { dateStyle: 'full' });
+const reviewMonthFormat = new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' });
+const formatReviewDate = date => reviewDateFormat.format(date);
 const dayStart = date => reviewDateAfter(0, date).getTime();
-
-function tableName(category, record) {
-    return category === 'cards'
-        ? record.dictionaryName || 'No dictionary'
-        : record.createdAt?.slice(0, 8) || 'Без даты';
-}
 
 export function buildReviewWorkload(snapshot) {
     return Object.fromEntries(Object.keys(categories).map(category => {
@@ -21,36 +22,46 @@ export function buildReviewWorkload(snapshot) {
             const date = record.nextReviewDate?.toDate?.() ?? new Date(record.nextReviewDate);
             const day = dayStart(date);
             if (!Number.isFinite(day)) continue;
-            if (!days.has(day)) days.set(day, new Set());
-            days.get(day).add(tableName(category, record));
+            if (!days.has(day)) days.set(day, new Map());
+            const groups = days.get(day);
+            const name = reviewGroupKey(category, record);
+            if (!groups.has(name)) groups.set(name, new Set());
+            if (category === 'phrases' && Array.isArray(record.sources)) {
+                for (const source of record.sources) if (typeof source === 'string') groups.get(name).add(source);
+            }
         }
         return [category, days];
     }));
 }
 
-export function assessReviewDate(workload, category, date, records) {
-    const day = dayStart(date);
-    const current = Object.fromEntries(Object.keys(categories).map(key => [key, workload[key].get(day) ?? new Set()]));
-    const projected = new Set(current[category]);
-    for (const record of records) {
-        if (record.status === 'active') projected.add(tableName(category, record));
-    }
+function activeGroupNames(category, records) {
+    return new Set(records.filter(record => record.status === 'active').map(record => reviewGroupKey(category, record)));
+}
+
+function assessDay(workload, category, day, incoming) {
+    const current = Object.fromEntries(Object.keys(categories).map(key => [key, workload[key].get(day) ?? new Map()]));
+    const projected = new Set(current[category].keys());
+    for (const name of incoming) projected.add(name);
     return { current, projected, exceedsLimit: projected.size > categories[category].limit };
 }
 
-const calendarDay = date => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
+export function assessReviewDate(workload, category, date, records) {
+    return assessDay(workload, category, dayStart(date), activeGroupNames(category, records));
+}
 
 export function recommendReviewDates(workload, category, requested, records, start, end) {
     const dates = [];
     const { limit } = categories[category];
+    const requestedDay = dayStart(requested);
+    const incoming = activeGroupNames(category, records);
     for (let date = start; date <= end; date = reviewDateAfter(1, date)) {
-        if (dayStart(date) === dayStart(requested)) continue;
-        const assessment = assessReviewDate(workload, category, date, records);
-        const occupied = assessment.current[category].size;
-        if (occupied >= limit || assessment.exceedsLimit) continue;
-        dates.push({ date, assessment, occupied, distance: Math.abs(calendarDay(date) - calendarDay(requested)) });
+        const day = dayStart(date);
+        const occupied = workload[category].get(day)?.size ?? 0;
+        if (day === requestedDay || occupied >= limit) continue;
+        const assessment = assessDay(workload, category, day, incoming);
+        if (!assessment.exceedsLimit) dates.push({ date, assessment, occupied });
     }
-    return dates.sort((a, b) => a.distance - b.distance || b.occupied - a.occupied || a.date - b.date).slice(0, 5);
+    return dates;
 }
 
 async function loadWorkload(start, end) {
@@ -65,7 +76,7 @@ export async function approveReviewDate(category, requested, records, persist, l
     if (!Number.isFinite(requested.getTime())) throw new Error('Choose a valid review date.');
     if (requested > reviewDateAfter(0)) {
         const assessment = assessReviewDate(await loadWorkload(requested, requested), category, requested, records);
-        if (assessment.exceedsLimit) return resolveConflict(category, requested, records, persist, lastAllowed, assessment);
+        if (assessment.exceedsLimit) return resolveConflict(category, requested, records, persist, addCalendarMonths(lastAllowed, 3), assessment);
     }
     await persist(requested);
     return true;
@@ -85,7 +96,7 @@ function populateConflict(warning, override, category, requested, assessment) {
         setText(warning, `[data-review-count="${key}"]`, `${assessment.current[key].size} of ${categories[key].limit}`);
     }
     setText(warning, '[data-review-projected]', `${assessment.projected.size} of ${limit} ${label.toLowerCase()} tables`);
-    warning.querySelector('[data-review-tables]').replaceChildren(...[...assessment.current[category]].sort().map(name => {
+    warning.querySelector('[data-review-tables]').replaceChildren(...[...assessment.current[category].keys()].sort().map(name => {
         const item = document.createElement('li');
         item.textContent = name;
         return item;
@@ -113,7 +124,6 @@ function resolveConflict(category, requested, records, persist, lastAllowed, ass
     let selected = null;
     let busy = false;
     let loaded = false;
-    let retryDate = null;
 
     function show(dialog) {
         if (active === dialog) return;
@@ -131,13 +141,13 @@ function resolveConflict(category, requested, records, persist, lastAllowed, ass
     function syncControls() {
         for (const dialog of [recommendations, override]) {
             dialog.setAttribute('aria-busy', String(busy));
-            for (const button of dialog.querySelectorAll('button')) button.disabled = busy;
+            for (const button of dialog.querySelectorAll('button:not(.review-date-eye)')) button.disabled = busy;
         }
-        options.disabled = busy || Boolean(retryDate);
+        options.disabled = busy;
         schedule.disabled = busy || !selected;
-        refresh.disabled = busy || Boolean(retryDate);
-        overrideAction.disabled = busy || Boolean(retryDate);
-        override.querySelector('[data-override-no]').disabled = busy || Boolean(retryDate);
+        refresh.disabled = busy;
+        overrideAction.disabled = busy;
+        override.querySelector('[data-override-no]').disabled = busy;
     }
 
     function renderSummary() {
@@ -166,6 +176,30 @@ function resolveConflict(category, requested, records, persist, lastAllowed, ass
         summary.append(details);
     }
 
+    function previewDate(button, item) {
+        showReviewDetails(button, 'Scheduled reviews', content => {
+            const date = document.createElement('p');
+            date.textContent = formatReviewDate(item.date);
+            content.append(date);
+            for (const [key, config] of Object.entries(categories)) {
+                const groups = item.assessment.current[key];
+                const heading = document.createElement('h3');
+                heading.textContent = config.label;
+                const counts = document.createElement('p');
+                counts.textContent = `${groups.size}/${config.limit} occupied · ${Math.max(0, config.limit - groups.size)} available`;
+                content.append(heading, counts);
+                if (!groups.size) continue;
+                const list = document.createElement('ul');
+                for (const [name, sources] of groups) {
+                    const entry = document.createElement('li');
+                    entry.textContent = key === 'phrases' ? phraseGroupLabel(name, sources) : name;
+                    list.append(entry);
+                }
+                content.append(list);
+            }
+        });
+    }
+
     function makeDateCard(item) {
         const card = document.createElement('label');
         card.className = 'review-date-card';
@@ -188,13 +222,24 @@ function resolveConflict(category, requested, records, persist, lastAllowed, ass
             indicator.append(slot);
         }
         listen(input, 'change', () => {
-            if (busy || retryDate || !input.checked) return;
+            if (busy || !input.checked) return;
             selected = item;
             renderSummary();
             syncControls();
         });
         card.append(input, date, timing, workload, indicator);
-        return card;
+        const wrapper = document.createElement('div');
+        wrapper.className = 'review-date-option';
+        const eye = document.createElement('button');
+        eye.type = 'button';
+        eye.className = 'review-date-eye';
+        eye.title = 'View scheduled reviews';
+        eye.setAttribute('aria-label', eye.title);
+        eye.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/></svg>';
+        eye.disabled = !Object.values(item.assessment.current).some(groups => groups.size);
+        listen(eye, 'click', () => previewDate(eye, item));
+        wrapper.append(card, eye);
+        return wrapper;
     }
 
     async function refreshDates(prefix = '') {
@@ -208,7 +253,23 @@ function resolveConflict(category, requested, records, persist, lastAllowed, ass
             const dates = start <= lastAllowed
                 ? recommendReviewDates(await loadWorkload(start, lastAllowed), category, requested, records, start, lastAllowed)
                 : [];
-            grid.replaceChildren(...dates.map(makeDateCard));
+            const months = new Map();
+            for (const item of dates) {
+                const month = reviewMonthFormat.format(item.date);
+                if (!months.has(month)) months.set(month, []);
+                months.get(month).push(makeDateCard(item));
+            }
+            grid.replaceChildren(...Array.from(months, ([month, cards]) => {
+                const section = document.createElement('section');
+                const heading = document.createElement('h3');
+                heading.textContent = month;
+                const monthGrid = document.createElement('div');
+                monthGrid.className = 'review-date-grid';
+                monthGrid.append(...cards);
+                section.append(heading, monthGrid);
+                return section;
+            }));
+            options.scrollTop = 0;
             loaded = true;
             refresh.hidden = dates.length > 0;
             setStatus(recommendations, prefix + (dates.length ? '' : 'No suitable dates were found in the search range.'), prefix ? 'warning' : '');
@@ -245,11 +306,7 @@ function resolveConflict(category, requested, records, persist, lastAllowed, ass
             if (checkCapacity) {
                 if (date <= reviewDateAfter(0) ||
                     assessReviewDate(await loadWorkload(date, date), category, date, records).exceedsLimit) {
-                    if (retryDate) {
-                        setStatus(dialog, 'Availability changed after part of the group was saved. The remaining records could not be scheduled.', 'error');
-                    } else {
-                        await refreshDates('Availability changed. Choose another date. ');
-                    }
+                    await refreshDates('Availability changed. Choose another date. ');
                     return;
                 }
                 setStatus(dialog, 'Saving your review…');
@@ -257,7 +314,10 @@ function resolveConflict(category, requested, records, persist, lastAllowed, ass
             await persist(date);
             finish(true);
         } catch (error) {
-            if (error.partialReviewWrite) retryDate = date;
+            if (error instanceof ReviewConflict || error instanceof DataConflict) {
+                finish(false, error);
+                return;
+            }
             setStatus(dialog, error.message, 'error');
         }
     }
@@ -271,17 +331,20 @@ function resolveConflict(category, requested, records, persist, lastAllowed, ass
     renderSummary();
     syncControls();
 
-    return new Promise(resolve => {
-        function finish(saved) {
+    return new Promise((resolve, reject) => {
+        const dispose = onLearningRevoked(() => finish(false));
+        function finish(saved, error) {
+            dispose();
             listeners.abort();
-            active.close();
-            resolve(saved);
+            active?.close();
+            if (error) reject(error);
+            else resolve(saved);
         }
         for (const dialog of [warning, recommendations, override]) {
             listen(dialog, 'cancel', event => {
                 event.preventDefault();
                 if (busy) return;
-                if (dialog === override && !retryDate) openRecommendations();
+                if (dialog === override) openRecommendations();
                 else finish(false);
             });
         }
@@ -316,34 +379,16 @@ export async function runReviewAction(action) {
     }
 }
 
-export async function postponeReviewGroup(category, records, days) {
+export async function postponeReviewGroup(category, records, days, expected) {
     if (!records.length) return null;
     return runReviewAction(async () => {
         const base = new Date();
         const requested = reviewDateAfter(days, base);
-        const postpone = category === 'cards' ? postponeCard : postponePhrase;
-        let remaining = records;
+        const operationId = newReviewOperationId();
         let savedDate;
-        async function persist(date) {
-            savedDate = date;
-            const results = await Promise.allSettled(remaining.map(record => postpone(record.id, days, date)));
-            remaining = remaining.filter((_, index) => results[index].status === 'rejected');
-            if (remaining.length) {
-                const changed = records.length - remaining.length;
-                const error = new Error(changed
-                    ? `Scheduled ${changed} of ${records.length}. Retry to save the remaining records to the same date.`
-                    : 'Could not save the review. Try again.');
-                error.partialReviewWrite = changed > 0;
-                throw error;
-            }
-        }
-        let saved;
-        try {
-            saved = await approveReviewDate(category, requested, records, persist, reviewDateAfter(365, base));
-        } catch (error) {
-            if (!error.partialReviewWrite) throw error;
-        }
-        const changed = records.length - remaining.length;
-        return saved || changed ? { dateLabel: formatReviewDate(savedDate), changed } : null;
+        const saved = await approveReviewDate(category, requested, records, async date => {
+            savedDate = await rescheduleTrackedGroup(category, records, expected, operationId, date);
+        }, reviewDateAfter(365, base));
+        return saved ? { dateLabel: formatReviewDate(savedDate), changed: records.length } : null;
     });
 }
