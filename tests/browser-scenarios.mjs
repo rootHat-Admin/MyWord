@@ -1,5 +1,5 @@
 import { fixtures } from './performance-data.mjs';
-import { rejectNextReads, requests, store } from './firestore-mock.mjs';
+import { activeSnapshots, cacheOnlyReads, rejectNextReads, requests, store } from './firestore-mock.mjs';
 
 const result = document.createElement('output');
 result.id = 'browser-result';
@@ -63,8 +63,26 @@ try {
     await new Promise(resolve => setTimeout(resolve, 250));
     check(find('#viewModeVertical').getAttribute('aria-pressed') === 'true' &&
         find('#todayCardsContainer .review-group-counter')?.textContent === '0T', 'Counter missing in card view');
+    result.textContent = 'Pending phrase timeout and retry';
+    cacheOnlyReads.set('phrases', 2);
+    const firstPhraseRequest = requests.length;
     click('#tabTodayPhrases');
+    await new Promise(resolve => setTimeout(resolve, 16400));
+    check(find('#todayPhrasesContainer').textContent.includes('app stopped waiting'), 'Local deadline was reported as a Firestore error');
+    check(find('#todayCount').textContent === '—' && activeSnapshots.get('phrases') === 0, 'Timed-out reads remained active');
+    check(requests.slice(firstPhraseRequest).filter(request => request.name === 'phrases').length === 2, 'Phrase retry issued extra reads');
+    click('#todayPhrasesContainer .panel-state button');
     await nextFrame();
+    check(find('#todayCount').textContent === '1' && find('#todayPhrasesContainer .phrase-cb'), 'Retry did not restore the scheduled phrase');
+    rejectNextReads(...Array.from({ length: 2 }, () => Object.assign(new Error('offline'), { code: 'unavailable' })));
+    click('#refreshToday');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    check(find('#todayPhrasesContainer').dataset.loadState === 'stale' &&
+        find('#todayCount').textContent === '1', 'Failed refresh lost cached phrases or their count');
+    click('#refreshToday');
+    await nextFrame();
+    check(find('#todayPhrasesContainer').dataset.loadState === 'ready' &&
+        find('#todayCount').textContent === '1', 'Refresh did not restore ready state');
     check(find('#todayPhrasesContainer [data-review-created]')?.textContent.includes('0d'), 'Phrase age missing');
     check(find('#todayPhrasesContainer .review-group-counter')?.textContent === '0T', 'Phrase counter missing');
 

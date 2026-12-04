@@ -69,3 +69,21 @@ export function runTransaction(_, action) {
     serial = result.catch(() => {});
     return result;
 }
+
+export const cacheOnlyReads = new Map();
+export const activeSnapshots = new Map();
+export function onSnapshot(target, _, next, error) {
+    const name = typeof target === 'string' ? target : target.name;
+    activeSnapshots.set(name, (activeSnapshots.get(name) ?? 0) + 1);
+    let active = true;
+    const cacheOnly = cacheOnlyReads.get(name) ?? 0;
+    if (cacheOnly) cacheOnlyReads.set(name, cacheOnly - 1);
+    getDocs(target).then(value => {
+        if (active) next(cacheOnly ? { docs: [], metadata: { fromCache: true } } : value);
+    }, cause => { if (active) error(cause); });
+    return () => {
+        if (!active) return;
+        active = false;
+        activeSnapshots.set(name, activeSnapshots.get(name) - 1);
+    };
+}

@@ -1,6 +1,6 @@
 export class DataConflict extends Error {}
 
-export const transientRead = error => ['unavailable', 'deadline-exceeded', 'aborted'].includes(error?.code);
+export const transientRead = error => ['unavailable', 'deadline-exceeded', 'read-timeout', 'aborted'].includes(error?.code);
 export const uncertainWrite = error => ['unavailable', 'deadline-exceeded', 'unknown', 'internal'].includes(error?.code);
 
 export function deadline(operation, milliseconds) {
@@ -14,6 +14,7 @@ export function deadline(operation, milliseconds) {
 export function dataMessage(error) {
     if (error?.code === 'permission-denied' || error?.code === 'unauthenticated') return 'Access was denied. Check your sign-in.';
     if (error?.code === 'unavailable') return 'Firestore is unavailable. Check your connection and retry.';
+    if (error?.code === 'read-timeout') return 'The app stopped waiting for a server snapshot. Check your connection and retry.';
     if (error?.code === 'deadline-exceeded') return 'Firestore did not respond in time. Check your connection and retry.';
     return error?.message || 'The operation could not be completed.';
 }
@@ -79,11 +80,45 @@ export function createSnapshotStore(read, { ttl = 60000, now = Date.now } = {}) 
     };
 }
 
-export async function retryRead(read, check, { milliseconds = 8000, pause = 200 } = {}) {
+// A one-shot server read over the SDK's cancellable listener API. Ignore
+// intermediate cache events, including empty ones, and remove the listener
+// before retrying or returning a result.
+export function serverSnapshot(subscribe, signal, milliseconds) {
+    return new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+            reject(new Error('Sign in to access learning records.'));
+            return;
+        }
+        let unsubscribe;
+        let settled = false;
+        const abort = () => finish(reject, new Error('Sign in to access learning records.'));
+        const timer = setTimeout(() => finish(reject, Object.assign(
+            new Error('No authoritative snapshot arrived before the local deadline.'), { code: 'read-timeout' })), milliseconds);
+        function finish(callback, value) {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', abort);
+            unsubscribe?.();
+            callback(value);
+        }
+        signal?.addEventListener('abort', abort, { once: true });
+        try {
+            unsubscribe = subscribe(snapshot => {
+                if (!snapshot.metadata?.fromCache && !snapshot.metadata?.hasPendingWrites) finish(resolve, snapshot);
+            }, error => finish(reject, error));
+            if (settled) unsubscribe();
+        } catch (error) {
+            finish(reject, error);
+        }
+    });
+}
+
+export async function retryRead(read, check, { milliseconds = 8000, pause = 200, cancellable = false } = {}) {
     for (let attempt = 0; ; attempt++) {
         check();
         try {
-            const result = await deadline(read(), milliseconds);
+            const result = await (cancellable ? read(milliseconds) : deadline(read(), milliseconds));
             if (result?.metadata?.fromCache || result?.metadata?.hasPendingWrites) {
                 throw Object.assign(new Error('An authoritative snapshot was unavailable.'), { code: 'unavailable' });
             }

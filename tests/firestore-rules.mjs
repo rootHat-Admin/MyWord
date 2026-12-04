@@ -113,7 +113,7 @@ try {
     });
     await test('application imports with published rules and preserves existing metadata', async () => {
         globalThis.importEmulator = { sdk: require('firebase/firestore'), db: ownerDb };
-        const sdk = 'export const { collection, doc, query, where, getDocsFromServer, getCountFromServer, updateDoc, deleteDoc, writeBatch, runTransaction } = globalThis.importEmulator.sdk; export const getFirestore = () => globalThis.importEmulator.db;';
+        const sdk = 'export const { collection, doc, query, where, onSnapshot, getDocsFromServer, getCountFromServer, updateDoc, deleteDoc, writeBatch, runTransaction } = globalThis.importEmulator.sdk; export const getFirestore = () => globalThis.importEmulator.db;';
         registerHooks({
             resolve(name, context, next) {
                 if (name === 'firebase/app') return { shortCircuit: true, url: 'data:text/javascript,export const getApp = () => ({})' };

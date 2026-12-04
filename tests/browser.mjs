@@ -51,7 +51,7 @@ try {
         const chrome = spawn(process.env.CHROME ?? 'google-chrome', [
             '--headless', '--no-sandbox', '--disable-gpu', '--disable-background-networking',
             '--no-first-run', '--no-default-browser-check', `--user-data-dir=${profile}`,
-            `--window-size=${width},820`, ...(benchmark ? ['--enable-precise-memory-info'] : ['--virtual-time-budget=15000', '--dump-dom']),
+            `--window-size=${width},820`, ...(benchmark ? ['--enable-precise-memory-info'] : ['--virtual-time-budget=35000', '--dump-dom']),
             `http://127.0.0.1:${server.address().port}/`
         ]);
         let output = '';

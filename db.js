@@ -1,4 +1,4 @@
-import { createSnapshotStore, DataConflict, deadline, retryRead, uncertainWrite } from './data-sync.js';
+import { createSnapshotStore, DataConflict, deadline, retryRead, serverSnapshot, uncertainWrite } from './data-sync.js';
 import { contentKey, importBytes, importContent, MAX_IMPORT_BYTES, MAX_IMPORT_WRITES, validateImportContent, validateImportSettings } from './import-plan.js';
 import { getApp } from 'firebase/app';
 import * as firestore from 'firebase/firestore';
@@ -8,10 +8,13 @@ import { safeLearningUrl } from './security-render.js';
 
 const db = firestore.getFirestore(getApp());
 const { collection, query, where, doc } = firestore;
-function readFromServer(operation) {
+function getDocsFromServer(target) {
+    const signal = requireLearning().controller.signal;
     return withLearning(async check => {
         try {
-            return await retryRead(operation, check);
+            return await retryRead(milliseconds => serverSnapshot((next, error) =>
+                firestore.onSnapshot(target, { includeMetadataChanges: true }, next, error),
+            signal, milliseconds), check, { cancellable: true });
         } catch (error) {
             if (error.code === 'permission-denied') {
                 check();
@@ -21,7 +24,6 @@ function readFromServer(operation) {
         }
     });
 }
-const getDocsFromServer = target => readFromServer(() => firestore.getDocsFromServer(target));
 const maxWrites = 500;
 const fieldValue = value => JSON.stringify(value, (_, item) =>
     item && typeof item === 'object' && !Array.isArray(item)

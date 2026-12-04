@@ -3,7 +3,7 @@ import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { createSnapshotStore, deadline, retryRead } from '../data-sync.js';
 import { authorizeLearning, revokeLearning } from '../learning-session.js';
-import { rejectNextReads, rejectNextWrite, store } from './firestore-mock.mjs';
+import { rejectNextReads, rejectNextWrite, requests, store } from './firestore-mock.mjs';
 
 const unavailable = () => Object.assign(new Error('offline'), { code: 'unavailable' });
 const deferred = () => {
@@ -139,5 +139,58 @@ test('oversized group operations are rejected before any records change', async 
     login();
     const items = Array.from({ length: 501 }, (_, index) => ({ coll: 'cards', id: String(index) }));
     await assert.rejects(db.deleteDocsBatch(items), /500 distinct/);
+    revokeLearning();
+});
+
+test('a stuck server read unsubscribes before retry and ignores late callbacks', async () => {
+    const { serverSnapshot, retryRead, dataMessage } = await import('../data-sync.js');
+    const controller = new AbortController();
+    let active = 0;
+    let attempts = 0;
+    let late;
+    const subscribe = next => {
+        assert.equal(active++, 0);
+        if (++attempts === 1) {
+            late = next;
+            next({ docs: [], metadata: { fromCache: true } });
+        } else {
+            late({ docs: ['obsolete'] });
+            next({ docs: ['due'], metadata: { fromCache: false } });
+        }
+        return () => { active--; };
+    };
+    const result = await retryRead(ms => serverSnapshot(subscribe, controller.signal, ms), () => {},
+        { milliseconds: 5, pause: 0, cancellable: true });
+    assert.deepEqual(result.docs, ['due']);
+    assert.equal(attempts, 2);
+    assert.equal(active, 0);
+    await assert.rejects(serverSnapshot(() => () => {}, controller.signal, 1),
+        error => error.code === 'read-timeout' && dataMessage(error).includes('app stopped waiting'));
+});
+
+test('logout cancels an outstanding server snapshot listener', async () => {
+    const { serverSnapshot } = await import('../data-sync.js');
+    const controller = new AbortController();
+    let closed = false;
+    const pending = serverSnapshot(() => () => { closed = true; }, controller.signal, 8000);
+    controller.abort();
+    await assert.rejects(pending, /Sign in/);
+    assert.equal(closed, true);
+});
+
+test('cold and concurrent forced phrase loads share a read while warm loads make none', async () => {
+    login();
+    const before = requests.length;
+    const initial = await db.readLearningCollection('phrases');
+    assert.equal(requests.length, before + 1);
+    assert.strictEqual(await db.readLearningCollection('phrases'), initial);
+    assert.equal(requests.length, before + 1);
+    const [forced, concurrent] = await Promise.all([
+        db.readLearningCollection('phrases', { force: true }),
+        db.readLearningCollection('phrases', { force: true })
+    ]);
+    assert.strictEqual(forced, concurrent);
+    assert.equal(requests.length, before + 2);
+    assert.ok(requests.slice(before).every(request => request.name === 'phrases'));
     revokeLearning();
 });
